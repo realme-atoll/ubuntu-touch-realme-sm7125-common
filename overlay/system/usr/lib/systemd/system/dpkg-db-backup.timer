@@ -1,0 +1,6 @@
+[Unit]
+Description=Disabled on read-only Ubuntu Touch rootfs
+ConditionPathExists=/nonexistent-disabled
+
+[Timer]
+OnCalendar=yearly

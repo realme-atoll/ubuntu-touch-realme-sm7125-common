@@ -1,0 +1,5 @@
+# Allow media-hub-server (GStreamer font scan) to read fontconfig files and cache
+/etc/fonts/** r,
+/var/cache/fontconfig/** r,
+owner @{HOME}/.cache/fontconfig/{,**} rwk,
+owner @{HOME}/.fontconfig/{,**} rwk,

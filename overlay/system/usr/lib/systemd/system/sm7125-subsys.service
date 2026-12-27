@@ -1,0 +1,11 @@
+[Unit]
+Description=SM7125 Qualcomm subsystem, Wi-Fi, camera, and sensor bring-up
+After=lxc-android-config.service
+Wants=lxc-android-config.service
+
+[Service]
+Type=simple
+Restart=on-failure
+RestartSec=3
+ExecStart=/usr/local/sbin/sm7125-subsys.sh
+ExecStop=/usr/local/sbin/sm7125-time-sync.sh store

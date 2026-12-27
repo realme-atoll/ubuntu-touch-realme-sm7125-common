@@ -1,0 +1,35 @@
+rmx2061:
+    PrettyName: realme 6 Pro
+    DeviceType: phone
+    GridUnit: 21
+    WebkitDpr: 2.0
+    SupportedOrientations:
+        - Portrait
+        - Landscape
+        - InvertedLandscape
+    MirAndroidPlatformClientEglFlush:
+        - all
+    MirAndroidPlatformServerEglSync:
+        - true
+    MirAndroidPlatformServerBackpressure:
+        - true
+    MirAndroidPlatformServerPartialUpdates:
+        - true
+    LomiriInteractiveBlur:
+        - false
+    OfonoPlugin: binder
+    FlashlightBackend: simple
+    FlashlightSysfsPath: /sys/class/leds/led:torch_0/brightness
+    FlashlightSwitchPath: /sys/class/leds/led:switch_2/brightness
+    FlashlightSimpleEnableValue: 255
+    FlashlightSimpleDisableValue: 0
+    CollapsedPanelHeight: 120
+    DisplayCutoutsCollapsed:
+        - 0 0 257 120
+        - 1036 0 44 120
+    DisplayCutoutsCollapsedLight:
+        - 0 0 257 120
+        - 1036 0 44 120
+    DisplayCutoutsExpanded:
+        - 0 0 257 150
+        - 1036 0 44 150

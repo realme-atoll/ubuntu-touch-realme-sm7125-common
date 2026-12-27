@@ -1,0 +1,7 @@
+# Allow mediascanner-extractor to use Android binder media codecs when indexing MP4 videos
+/dev/{,binderfs/}binder rw,
+owner @{PROC}/@{pid}/environ r,
+# Allow reading/writing fontconfig cache to silence Fontconfig errors
+/var/cache/fontconfig/** r,
+owner @{HOME}/.cache/fontconfig/{,**} rwk,
+owner @{HOME}/.fontconfig/{,**} rwk,
