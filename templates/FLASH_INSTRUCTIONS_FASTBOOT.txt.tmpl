@@ -1,0 +1,34 @@
+__OS_NAME__ - __DEVICE__ (Fastboot)
+Bootable package built with Halium dynparts initrd and UBports rootfs.
+
+Clean Flash (first install / from Android, WIPES userdata, unlocked bootloader):
+  fastboot flash boot boot.img
+  fastboot flash dtbo dtbo.img
+  fastboot reboot fastboot
+  # Delete all existing logical partitions inside super:
+  # Linux / macOS (bash/zsh) / Git Bash:
+  for p in $(fastboot getvar all 2>&1 | sed -n 's/.*is-logical:\([^:]*\):[[:space:]]*yes.*/\1/p' | sort -u); do
+    fastboot delete-logical-partition "$p"
+  done
+  # Windows (PowerShell):
+  fastboot getvar all 2>&1 | Select-String 'is-logical:([^:]+):\s*yes' | ForEach-Object { fastboot delete-logical-partition $_.Matches[0].Groups[1].Value }
+  fastboot create-logical-partition system __SIZE_BYTES__
+  fastboot create-logical-partition vendor 0
+  fastboot create-logical-partition odm 0
+  fastboot flash system system.img
+  fastboot flash vendor vendor.img
+  fastboot flash odm odm.img
+  # Wipe userdata (choose one):
+  fastboot format:ext4 userdata   # format as ext4 (recommended for Halium)
+  # fastboot -w                   # default/normal wipe (f2fs)
+  fastboot reboot
+
+Dirty Flash (updating existing __OS_NAME__ install, keeps userdata):
+  fastboot flash boot boot.img
+  fastboot flash dtbo dtbo.img
+  fastboot reboot fastboot
+  fastboot resize-logical-partition system __SIZE_BYTES__
+  fastboot flash system system.img
+  fastboot flash vendor vendor.img
+  fastboot flash odm odm.img
+  fastboot reboot

@@ -13,7 +13,13 @@ Standalone UBports adaptation repository following the multi-device root layout 
 - `ramdisk-overlay/` — Halium initrd overlay appended during `halium-boot.img` packing
 - `bootanimation/bootanimation.zip` — placeholder bootanimation passed via `TARGET_BOOTANIMATION` to skip `vendor/lineage` tar extraction
 - `patches/` — shared Halium 11.0 source patches (`0001`–`0004`) and `apply-patches.sh`
-- `build.sh` — standalone builder (`./ubuntu-touch-realme-sm7125-common/build.sh [-d <codename>] [--hal-only | --boot-only | --rootfs-only]`)
+- `templates/` — standalone `update-binary.sh.tmpl`, `FLASH_INSTRUCTIONS_RECOVERY.txt.tmpl`, and `FLASH_INSTRUCTIONS_FASTBOOT.txt.tmpl`
+- `build.sh` — standalone builder (`./ubuntu-touch-realme-sm7125-common/build.sh [-d <codename>] [--hal-only | --boot-only | --rootfs-only | --package-only]`)
+
+## Flashing (Official UBports / Halium 11.0 `fastbootd` Flow)
+- **Clean flash (Recovery):** Flash `UbuntuTouch-*-recovery.zip` → Format Data once (before or after; unencrypted, `ext4` recommended) → Reboot.
+- **Clean flash (Fastboot):** Follow `FLASH_INSTRUCTIONS.txt` inside `UbuntuTouch-*-fastboot.zip` (flashes `boot`/`dtbo`, clears logical partitions in `super` via `fastbootd`, creates/flashes `system`/`vendor`/`odm`, formats `userdata` as `ext4`).
+- **Dirty flash / update:** Flash the new recovery zip or fastboot images directly and reboot (`/data` is untouched).
 
 ## Included Source Patches (`patches/`)
 | Patch | Target | Purpose |

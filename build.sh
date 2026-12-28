@@ -4,7 +4,7 @@
 # with full parity to the build-farm packager and zero external script dependencies.
 #
 # Usage (from the Halium 11.0 source root):
-#   ./ubuntu-touch-realme-sm7125-common/build.sh [-d <codename>] [--hal-only | --boot-only | --rootfs-only]
+#   ./ubuntu-touch-realme-sm7125-common/build.sh [-d <codename>] [--hal-only | --boot-only | --rootfs-only | --package-only]
 
 set -euo pipefail
 
@@ -22,9 +22,10 @@ while [[ $# -gt 0 ]]; do
         --hal-only) MODE="hal"; shift ;;
         --boot-only) MODE="boot"; shift ;;
         --rootfs-only) MODE="rootfs"; shift ;;
+        --package-only) MODE="package"; shift ;;
         all|--all) MODE="all"; shift ;;
         *)
-            echo "Usage: $0 [-d <codename>] [--hal-only | --boot-only | --rootfs-only]" >&2
+            echo "Usage: $0 [-d <codename>] [--hal-only | --boot-only | --rootfs-only | --package-only]" >&2
             exit 1
             ;;
     esac
@@ -239,14 +240,121 @@ build_rootfs() {
     rm -f "$raw_img"
 }
 
+package_zips() {
+    local prod_out="$TREE_ROOT/out/target/product/${deviceinfo_codename}"
+    local stage="$OUT_STAGE/.pkg_stage"
+    local stamp rel os_name size_mb size_bytes fb_zip rec_zip
+    stamp="$(date +%Y%m%d)"
+    rel="${deviceinfo_ubuntu_touch_release:-24.04-2.x}"
+    os_name="Ubuntu Touch ${rel} (Halium ${deviceinfo_halium_version:-11}.0)"
+    size_mb="${deviceinfo_system_partition_size%M}"
+    size_bytes="$(( size_mb * 1024 * 1024 ))"
+    fb_zip="$OUT_STAGE/UbuntuTouch-${rel}-Halium${deviceinfo_halium_version:-11}-${deviceinfo_codename}-${stamp}-fastboot.zip"
+    rec_zip="$OUT_STAGE/UbuntuTouch-${rel}-Halium${deviceinfo_halium_version:-11}-${deviceinfo_codename}-${stamp}-recovery.zip"
+
+    command -v zip >/dev/null 2>&1 || { echo "ERROR: Missing 'zip'." >&2; exit 1; }
+    rm -rf "$stage"
+    mkdir -p "$stage/META-INF/com/google/android" "$stage/images"
+
+    local boot_src="$OUT_STAGE/halium-boot.img"
+    [[ -f "$boot_src" ]] || { echo "ERROR: $boot_src not found; run --boot-only first." >&2; exit 1; }
+    cp -f "$boot_src" "$stage/images/boot.img"
+
+    for img in system.img vendor.img odm.img dtbo.img; do
+        if [[ -f "$OUT_STAGE/$img" ]]; then
+            cp -f "$OUT_STAGE/$img" "$stage/images/$img"
+        elif [[ -f "$prod_out/$img" ]]; then
+            cp -f "$prod_out/$img" "$stage/images/$img"
+        fi
+    done
+    [[ -f "$stage/images/system.img" ]] || { echo "ERROR: system.img not found; run --rootfs-only first." >&2; exit 1; }
+
+    python3 - "$SCRIPT_DIR/templates" "$stage" "$os_name" "$deviceinfo_codename" "$size_bytes" <<'PYEOF'
+import os, struct, sys
+from pathlib import Path
+
+tdir, stage_s, os_name, device, size_bytes = sys.argv[1:6]
+tdir = Path(tdir)
+stage = Path(stage_s)
+imgs_dir = stage / "images"
+
+def raw_size(p: Path) -> int:
+    with p.open("rb") as fh:
+        hdr = fh.read(28)
+    if len(hdr) == 28:
+        magic, _maj, _min, _fh, _ch, blk_sz, total_blks = struct.unpack("<IHHHHII", hdr[:20])
+        if magic == 0xED26FF3A:
+            return int(blk_sz) * int(total_blks)
+    return p.stat().st_size
+
+logical = [p for p in ("system", "vendor", "odm") if (imgs_dir / f"{p}.img").is_file()]
+size_vars = "\n".join(f"SIZE_{p.upper()}={raw_size(imgs_dir / f'{p}.img')}" for p in logical)
+max_packed = max(p.stat().st_size for p in imgs_dir.iterdir() if p.is_file())
+min_kb = max(1024 * 512, min(max_packed // (1024 * 1024) + 256, 6144) * 1024)
+
+create_cmds = []
+for part in logical:
+    var = f"$SIZE_{part.upper()}"
+    create_cmds.extend([
+        f'    lptools create "{part}" {var} || abort "Failed to create logical partition {part} ({var} bytes)"',
+        f'    [ -e "/dev/block/mapper/{part}" ] || lptools map "{part}" || abort "Failed to map logical partition {part}"',
+        f'    [ -e "/dev/block/mapper/{part}" ] || abort "Mapped device /dev/block/mapper/{part} missing"',
+    ])
+flash_logical = "\n".join(f'flash_img "images/{p}.img" "/dev/block/mapper/{p}" "{p}"' for p in logical)
+flash_raw = ['flash_img "images/boot.img" "/dev/block/by-name/boot" "boot"']
+if (imgs_dir / "dtbo.img").is_file():
+    flash_raw.append('if [ -e "/dev/block/by-name/dtbo" ]; then flash_img "images/dtbo.img" "/dev/block/by-name/dtbo" "dtbo"; fi')
+
+def render(name: str, vals: dict) -> str:
+    s = (tdir / name).read_text(encoding="utf-8")
+    for k, v in vals.items():
+        s = s.replace(f"__{k}__", str(v))
+    return s
+
+ub = render("update-binary.sh.tmpl", {
+    "OS_NAME": os_name,
+    "DEVICE": device,
+    "MIN_KB": min_kb,
+    "SIZE_VARS": size_vars,
+    "LOGICAL_PARTS": " ".join(logical),
+    "CREATE_LOGICAL_BLOCK": "\n".join(create_cmds),
+    "FLASH_LOGICAL_BLOCK": flash_logical,
+    "FLASH_RAW_BLOCK": "\n".join(flash_raw),
+})
+ub_path = stage / "META-INF/com/google/android/update-binary"
+ub_path.write_text(ub, encoding="utf-8")
+os.chmod(ub_path, 0o755)
+(stage / "META-INF/com/google/android/updater-script").write_text("# Ubuntu Touch Recovery Installer\n", encoding="utf-8")
+(stage / "FLASH_INSTRUCTIONS_REC.txt").write_text(
+    render("FLASH_INSTRUCTIONS_RECOVERY.txt.tmpl", {"OS_NAME": os_name, "DEVICE": device}),
+    encoding="utf-8",
+)
+(stage / "FLASH_INSTRUCTIONS_FB.txt").write_text(
+    render("FLASH_INSTRUCTIONS_FASTBOOT.txt.tmpl", {"OS_NAME": os_name, "DEVICE": device, "SIZE_BYTES": size_bytes}),
+    encoding="utf-8",
+)
+PYEOF
+
+    rm -f "$rec_zip" "$fb_zip"
+    cp -f "$stage/FLASH_INSTRUCTIONS_REC.txt" "$stage/FLASH_INSTRUCTIONS.txt"
+    (cd "$stage" && sha256sum images/* > SHA256SUMS && zip -r -3 "$rec_zip" META-INF images FLASH_INSTRUCTIONS.txt SHA256SUMS)
+    cp -f "$stage/FLASH_INSTRUCTIONS_FB.txt" "$stage/images/FLASH_INSTRUCTIONS.txt"
+    (cd "$stage/images" && sha256sum *.img > SHA256SUMS && zip -r -3 "$fb_zip" *.img FLASH_INSTRUCTIONS.txt SHA256SUMS)
+    rm -rf "$stage"
+    echo ">>> Recovery zip: $rec_zip"
+    echo ">>> Fastboot zip: $fb_zip"
+}
+
 case "$MODE" in
     hal) build_hal ;;
     boot) build_halium_boot ;;
     rootfs) build_rootfs ;;
+    package) package_zips ;;
     all)
         build_hal
         build_halium_boot
         build_rootfs
+        package_zips
         ;;
 esac
 

@@ -1,0 +1,15 @@
+__OS_NAME__ - __DEVICE__ (Recovery)
+
+Clean Flash (from Android / Realme UI / Sailfish OS / Droidian):
+  1. Boot into OrangeFox / TWRP recovery.
+  2. Flash this recovery zip.
+     The installer automatically clears all existing logical partitions inside super,
+     creates system, vendor, odm, and flashes boot, dtbo, system, vendor, odm.
+  3. Format Data (unencrypted; ext4 recommended, or default — before or after flashing).
+     (Only required once when coming from another OS.)
+  4. Reboot to System.
+
+Dirty Flash / Update (existing __OS_NAME__ install, keeps userdata):
+  1. Boot into recovery.
+  2. Flash this recovery zip directly.
+  3. Reboot to System.

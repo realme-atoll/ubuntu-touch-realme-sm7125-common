@@ -1,0 +1,107 @@
+#!/sbin/sh
+OUTFD="$2"
+ZIPFILE="$3"
+
+ui_print() {
+    echo "ui_print $1" >> "/proc/self/fd/$OUTFD"
+    echo "ui_print" >> "/proc/self/fd/$OUTFD"
+}
+
+abort() {
+    ui_print "ERROR: $1"
+    cleanup
+    exit 1
+}
+
+WORK=""
+cleanup() {
+    if [ -n "$WORK" ] && [ -d "$WORK" ]; then
+        rm -rf "$WORK"
+    fi
+}
+trap cleanup EXIT
+
+ui_print "========================================"
+ui_print " __OS_NAME__"
+ui_print " Device: __DEVICE__ (Recovery Installer)"
+ui_print "========================================"
+
+for tool in unzip dd lptools simg2img od df; do
+    command -v "$tool" >/dev/null 2>&1 || abort "Missing required recovery tool: $tool"
+done
+
+[ -e "/dev/block/by-name/boot" ] || abort "Missing /dev/block/by-name/boot"
+[ -e "/dev/block/by-name/super" ] || abort "Missing /dev/block/by-name/super (dynamic partitions required)"
+
+# Pick a writable staging directory with enough free space for extracting one image at a time.
+MIN_KB=__MIN_KB__
+for cand in /tmp /data/local/tmp /cache /sdcard; do
+    mkdir -p "$cand" 2>/dev/null || continue
+    AVAIL_KB=$(df -k "$cand" 2>/dev/null | awk 'NR==2 {print $4}')
+    case "$AVAIL_KB" in
+        ''|*[!0-9]*) continue ;;
+    esac
+    if [ "$AVAIL_KB" -ge "$MIN_KB" ]; then
+        WORK="$cand/.linux_flash_$$"
+        break
+    fi
+done
+[ -n "$WORK" ] || abort "Need at least $((MIN_KB / 1024)) MB free in /tmp, /data/local/tmp, /cache, or /sdcard"
+mkdir -p "$WORK" || abort "Failed to create staging dir $WORK"
+ui_print "- Staging dir: $WORK"
+
+__SIZE_VARS__
+
+ui_print "- Unmounting partitions..."
+for mp in $(awk '$1 ~ "^/dev/block/(mapper/|dm-)" {print $2}' /proc/mounts 2>/dev/null); do
+    umount "$mp" >/dev/null 2>&1 || umount -l "$mp" >/dev/null 2>&1 || true
+done
+
+if [ -n "__LOGICAL_PARTS__" ]; then
+    ui_print "- Clearing logical partitions in super..."
+    if [ -d /dev/block/mapper ]; then
+        for d in /dev/block/mapper/*; do
+            n="$(basename "$d")"
+            case "$n" in
+                control|by-uuid|userdata|metadata|swap|super|'*') continue ;;
+            esac
+            lptools unmap "$n" >/dev/null 2>&1 || true
+            lptools remove "$n" >/dev/null 2>&1 || true
+        done
+    fi
+    for p in system system_ext product vendor odm vendor_dlkm odm_dlkm system_dlkm my_product my_engineering my_stock my_heytap my_company my_carrier my_region my_preload my_bigball my_manifest my_custom my_version; do
+        lptools unmap "$p" >/dev/null 2>&1 || true
+        lptools remove "$p" >/dev/null 2>&1 || true
+    done
+__CREATE_LOGICAL_BLOCK__
+fi
+
+flash_img() {
+    ARC="$1"
+    DEST="$2"
+    LABEL="$3"
+    TMP_IMG="$WORK/$(basename "$ARC")"
+    rm -f "$TMP_IMG"
+    ui_print "- Extracting $LABEL..."
+    unzip -p "$ZIPFILE" "$ARC" > "$TMP_IMG" || abort "Failed to extract $ARC"
+    MAGIC=$(od -An -tx4 -N4 "$TMP_IMG" 2>/dev/null | tr -d ' \n')
+    if [ "$MAGIC" = "ed26ff3a" ]; then
+        ui_print "- Flashing sparse $LABEL -> $DEST..."
+        simg2img "$TMP_IMG" "$DEST" || abort "simg2img failed for $LABEL"
+    else
+        ui_print "- Flashing raw $LABEL -> $DEST..."
+        dd if="$TMP_IMG" of="$DEST" bs=4M conv=fsync || abort "dd failed for $LABEL"
+    fi
+    rm -f "$TMP_IMG"
+    sync
+}
+
+__FLASH_LOGICAL_BLOCK__
+__FLASH_RAW_BLOCK__
+
+ui_print "========================================"
+ui_print " Install complete!"
+ui_print " Clean flash (from another OS): Format Data (type 'yes')."
+ui_print " Dirty flash (same OS update): Reboot directly to keep data."
+ui_print "========================================"
+exit 0
