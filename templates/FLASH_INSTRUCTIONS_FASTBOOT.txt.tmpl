@@ -15,9 +15,13 @@ Clean Flash (first install / from Android, WIPES userdata, unlocked bootloader):
   fastboot create-logical-partition system __SIZE_BYTES__
   fastboot create-logical-partition vendor 0
   fastboot create-logical-partition odm 0
+  fastboot create-logical-partition system_ext 16777216
+  fastboot create-logical-partition product 16777216
   fastboot flash system system.img
   fastboot flash vendor vendor.img
   fastboot flash odm odm.img
+  fastboot flash system_ext dummy-ext4.img
+  fastboot flash product dummy-ext4.img
   # Wipe userdata (choose one):
   fastboot format:ext4 userdata   # format as ext4 (recommended for Halium)
   # fastboot -w                   # default/normal wipe (f2fs)

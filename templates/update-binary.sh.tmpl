@@ -99,6 +99,23 @@ flash_img() {
 __FLASH_LOGICAL_BLOCK__
 __FLASH_RAW_BLOCK__
 
+for part in system system_ext product vendor odm; do
+    if [ -e "/dev/block/mapper/$part" ] || lptools map "$part" >/dev/null 2>&1; then
+        continue
+    fi
+    FREE_BYTES=$(lptools free 2>/dev/null | awk '/^Free space:/ {print $3; exit}')
+    case "$FREE_BYTES" in
+        ''|*[!0-9]*) FREE_BYTES=0 ;;
+    esac
+    [ "$FREE_BYTES" -ge 16777216 ] || continue
+    ui_print "- Creating $part partition in super..."
+    if lptools create "$part" 16777216 >/dev/null 2>&1 && lptools map "$part" >/dev/null 2>&1; then
+        if command -v mke2fs >/dev/null 2>&1 && [ -e "/dev/block/mapper/$part" ]; then
+            mke2fs -F -q -t ext4 -b 4096 -L "$part" "/dev/block/mapper/$part" >/dev/null 2>&1 || true
+        fi
+    fi
+done
+
 ui_print "========================================"
 ui_print " Install complete!"
 ui_print " Clean flash (from another OS): Format Data (type 'yes')."

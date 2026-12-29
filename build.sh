@@ -269,6 +269,14 @@ package_zips() {
     done
     [[ -f "$stage/images/system.img" ]] || { echo "ERROR: system.img not found; run --rootfs-only first." >&2; exit 1; }
 
+    export PATH="$PATH:/usr/sbin:/sbin"
+    local mkfs_bin
+    mkfs_bin="$(command -v mkfs.ext4 || command -v mke2fs || true)"
+    if [[ -n "$mkfs_bin" ]]; then
+        truncate -s 16M "$stage/images/dummy-ext4.img"
+        "$mkfs_bin" -F -q -t ext4 -b 4096 -L dummy "$stage/images/dummy-ext4.img"
+    fi
+
     python3 - "$SCRIPT_DIR/templates" "$stage" "$os_name" "$deviceinfo_codename" "$size_bytes" <<'PYEOF'
 import os, struct, sys
 from pathlib import Path
