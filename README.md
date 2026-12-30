@@ -1,25 +1,30 @@
 # Ubuntu Touch 24.04 (Halium 11.0) Adaptation for Realme SM7125
 
 ## Supported Devices
-- **Realme 6 Pro** (`RMX2061`) — `deviceinfo-RMX2061` (DTS `19721`)
-- **Realme 7 Pro** (`RMX2170`) — `deviceinfo-RMX2170` (DTS `206B1`)
-- **Realme 8 Pro** (`RMX3081`) — `deviceinfo-RMX3081` (DTS `20711`)
+- **Realme 6 Pro** (`RMX2061`) — `deviceinfo-RMX2061` (DTS `19721`, overlays: `RMX2061`)
+- **Realme 7 Pro** (`RMX2170`) — `deviceinfo-RMX2170` (DTS `206B1`, overlays: `RMX2170 udfps`)
+- **Realme 8 Pro** (`RMX3081`) — `deviceinfo-RMX3081` (DTS `20711`, overlays: `RMX3081 udfps`)
 
 ## Repository Layout
-Standalone UBports adaptation repository following the multi-device root layout expected by `halium-generic-adaptation-build-tools`:
+Mirrors the Sailfish `droid-config-realme-sm7125-common` structure for clean multi-device layering:
 
-- `deviceinfo-<codename>` — per-device UBports/Halium 11.0 config
-- `overlay/system/` — Ubuntu Touch rootfs overlay (`overlaystore`)
+- `deviceinfo-<codename>` — per-device UBports/Halium 11.0 config (declares `deviceinfo_overlays`)
+- `overlay/system/` — shared Ubuntu Touch rootfs overlay (`overlaystore`), with `etc/gbinder.d/sm7125.conf` (`ApiLevel = 30`), `etc/profile.d/90-sm7125-qml.sh` (`QML_XHR_ALLOW_FILE_READ=1`), `etc/systemd/user/cameraservice-trust-stored.service.d/`, and boot/daemon helpers split under `usr/local/lib/sm7125/` (`display-init.sh`, `modem-wlan-init.sh`, `camera-hal-init.sh`, `camera-trust-stored.sh`, `audio-apparmor-init.sh`) orchestrated by `usr/local/sbin/sm7125-subsys.sh`
+- `device-overlays/<codename>/overlay/` — per-device `deviceinfo` YAML (cutout + HBM config)
+- `device-overlays/udfps/` — optical UDFPS feature overlay (applied only on `RMX2170` / `RMX3081`):
+  - `qml-plugin/` — `Sm7125.Udfps` (`sm7125udfps_plugin.cpp`, `sm7125udfps.pro`, `qmldir`, prebuilt arm64 `libsm7125udfps.so`)
+  - `overlay/` — `UDFPSDimmer.qml`, `udfps_icon_pressed.png`, `tmpfiles.d/sm7125-udfps.conf`, and temporary `repowerd` / `libbiometry.so.2.0.0` overrides
+- `patchers/` — atomic, idempotent QML patchers run by `build.sh` instead of duplicating full stock files:
+  - `qmlpatch.py` — shared atomic patch helper
+  - `sm7125-patch-greeter.py` — `Greeter.qml` / `GreeterView.qml` wake timing & passcode-page gating
+  - `sm7125-patch-panel.py` — `PanelItemRow.qml` expanded panel cutout clearance
+  - `sm7125-patch-camera.py` — `camera-app.qml` flags + undefined orientation guard, `ShootFeedback.qml`, default EXIF
+  - `sm7125-patch-storage.py` — include `f2fs` `/userdata` in Settings `Total storage`
+- `patches/` — Halium 11.0 source patches (`0001`–`0004`) and `apply-patches.sh`
 - `ramdisk-overlay/` — Halium initrd overlay appended during `halium-boot.img` packing
-- `bootanimation/bootanimation.zip` — placeholder bootanimation passed via `TARGET_BOOTANIMATION` to skip `vendor/lineage` tar extraction
-- `patches/` — shared Halium 11.0 source patches (`0001`–`0004`) and `apply-patches.sh`
-- `templates/` — standalone `update-binary.sh.tmpl`, `FLASH_INSTRUCTIONS_RECOVERY.txt.tmpl`, and `FLASH_INSTRUCTIONS_FASTBOOT.txt.tmpl`
+- `bootanimation/bootanimation.zip` — placeholder bootanimation passed via `TARGET_BOOTANIMATION`
+- `templates/` — `update-binary.sh.tmpl`, `FLASH_INSTRUCTIONS_RECOVERY.txt.tmpl`, `FLASH_INSTRUCTIONS_FASTBOOT.txt.tmpl`
 - `build.sh` — standalone builder (`./ubuntu-touch-realme-sm7125-common/build.sh [-d <codename>] [--hal-only | --boot-only | --rootfs-only | --package-only]`)
-
-## Flashing (Official UBports / Halium 11.0 `fastbootd` Flow)
-- **Clean flash (Recovery):** Flash `UbuntuTouch-*-recovery.zip` → Format Data once (before or after; unencrypted, `ext4` recommended) → Reboot.
-- **Clean flash (Fastboot):** Follow `FLASH_INSTRUCTIONS.txt` inside `UbuntuTouch-*-fastboot.zip` (flashes `boot`/`dtbo`, clears logical partitions in `super` via `fastbootd`, creates/flashes `system`/`vendor`/`odm`, formats `userdata` as `ext4`).
-- **Dirty flash / update:** Flash the new recovery zip or fastboot images directly and reboot (`/data` is untouched).
 
 ## Included Source Patches (`patches/`)
 | Patch | Target | Purpose |
@@ -29,15 +34,9 @@ Standalone UBports adaptation repository following the multi-device root layout 
 | `0003-frameworks-av-allow-codec2-without-omx.patch` | `frameworks/av` | Allow Codec2 encoder enumeration on Codec2-only devices |
 | `0004-frameworks-av-disable-slow-jpeg-mode.patch` | `frameworks/av` | Keep JPEG stream attached during flash precapture on IMX682 |
 
-## Temporary Upstream Overrides in `overlay/system/`
-These files override stock Ubuntu Touch `24.04-2.x` packages via `overlaystore` and can be dropped once the corresponding fixes are accepted upstream:
-
+## Temporary Upstream Overrides (`device-overlays/udfps/overlay/`)
 | Overlaid File | Reason |
 | :--- | :--- |
-| `usr/sbin/repowerd` | Emits `HighBrightnessModeChange` even when `dimlayer_hbm` already matches (prevents missing FOD ring) and delays `dimlayer_hbm=0` by `80 ms` after `hbm_handler(false)` |
-| `usr/lib/aarch64-linux-gnu/libbiometry.so.2.0.0` | Drives `repowerd` HBM state during UDFPS enroll/verify/identify/cancel lifecycle |
-| `usr/share/lomiri/Components/UDFPSDimmer.qml` | Avoids `quint8` overflow on `sensorLocationX/Y`, handles rotation, and pre-paints the exact `194x194` FOD corner mask |
-| `usr/share/lomiri/Greeter/Greeter.qml` | Starts `biometryd` immediately on display wake (`0 ms`) and lowers retry delay to `50 ms` |
-| `usr/share/lomiri/Greeter/GreeterView.qml` | Hides the lockscreen FOD ring when the passcode keypad is open (`lockscreen.shown && !coverPage.shown`) |
-| `usr/share/lomiri/Panel/WithCutouts/LomiriPanel/PanelItemRow.qml` | Adjusts status bar padding around the SM7125 punch-hole cutout |
-| `usr/share/click/preinstalled/camera.ubports/4.2.1/qml/*` | Fixes camera flash/shutter feedback sync on CamX/IMX682 |
+| `usr/sbin/repowerd` | Emits `HighBrightnessModeChange` even when state already matches; points at `/run/sm7125-udfps/hbm_state` so opening lockscreen/enroll never flickers panel brightness |
+| `usr/lib/aarch64-linux-gnu/libbiometry.so.2.0.0` | Drives `repowerd` HBM signaling during UDFPS enroll/verify/identify/cancel lifecycle |
+| `usr/share/lomiri/Components/UDFPSDimmer.qml` | Fixes `quint8` sensor coordinate overflow, hides on spread/drawer/passcode keypad, and delegates hardware HBM sysfs strictly to `Sm7125.Udfps` |

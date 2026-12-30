@@ -197,9 +197,10 @@ build_rootfs() {
         "$mnt/etc/default" \
         "$mnt/etc/system-image/config.d" \
         "$mnt/etc/deviceinfo" \
-        "$mnt/var/cache/lomiri-download-manager"
-    sudo chmod 0755 "$mnt/var/cache/lomiri-download-manager"
-    sudo chown root:root "$mnt/var/cache/lomiri-download-manager"
+        "$mnt/var/cache/lomiri-download-manager" \
+        "$mnt/var/lib/udisks2"
+    sudo chmod 0755 "$mnt/var/cache/lomiri-download-manager" "$mnt/var/lib/udisks2"
+    sudo chown root:root "$mnt/var/cache/lomiri-download-manager" "$mnt/var/lib/udisks2"
 
     sudo cp "$android_sys" "$mnt/var/lib/lxc/android/android-rootfs.img"
     sudo chmod 0644 "$mnt/var/lib/lxc/android/android-rootfs.img"
@@ -218,16 +219,45 @@ build_rootfs() {
 
     sudo cp "$DEVICEINFO" "$mnt/etc/deviceinfo/halium.deviceinfo"
 
+    local overlay_dest="$mnt"
+    if [[ "${deviceinfo_use_overlaystore:-false}" == "true" ]]; then
+        overlay_dest="$mnt/opt/halium-overlay"
+        sudo mkdir -p "$overlay_dest"
+    fi
+
     local overlay_src="$SCRIPT_DIR/overlay/system"
     if [[ -d "$overlay_src" ]]; then
-        if [[ "${deviceinfo_use_overlaystore:-false}" == "true" ]]; then
-            echo ">>> Copying overlay/system into /opt/halium-overlay"
-            sudo mkdir -p "$mnt/opt/halium-overlay"
-            sudo cp -a "$overlay_src/." "$mnt/opt/halium-overlay/"
-            sudo chown -R root:root "$mnt/opt/halium-overlay"
-        else
-            sudo tar -C "$overlay_src" -cf - . | sudo tar --keep-directory-symlink -C "$mnt" -xpf -
+        echo ">>> Applying common overlay/system -> ${overlay_dest#"$mnt"}"
+        sudo cp -a "$overlay_src/." "$overlay_dest/"
+    fi
+
+    # Layer device/feature overlays (mirrors Sailfish droid-config device-overlays/).
+    local ov
+    for ov in ${deviceinfo_overlays:-$deviceinfo_codename}; do
+        local ov_dir="$SCRIPT_DIR/device-overlays/$ov/overlay"
+        if [[ -d "$ov_dir" ]]; then
+            echo ">>> Applying device-overlay '$ov' -> ${overlay_dest#"$mnt"}"
+            sudo cp -a "$ov_dir/." "$overlay_dest/"
         fi
+        local qml_src="$SCRIPT_DIR/device-overlays/$ov/qml-plugin"
+        if [[ -d "$qml_src" && -f "$qml_src/libsm7125udfps.so" ]]; then
+            local qml_dst="$overlay_dest/usr/lib/aarch64-linux-gnu/qt5/qml/Sm7125/Udfps"
+            echo ">>> Installing Sm7125.Udfps QML plugin -> ${qml_dst#"$mnt"}"
+            sudo mkdir -p "$qml_dst"
+            sudo install -m 0644 "$qml_src/libsm7125udfps.so" "$qml_src/qmldir" "$qml_dst/"
+        fi
+    done
+
+    sudo chown -R root:root "$overlay_dest"
+
+    # Apply idempotent QML patchers directly to stock files (avoids copying full upstream QML files).
+    if [[ -d "$SCRIPT_DIR/patchers" ]]; then
+        echo ">>> Running SM7125 QML patchers"
+        local patcher
+        for patcher in "$SCRIPT_DIR"/patchers/sm7125-patch-*.py; do
+            [[ -f "$patcher" ]] || continue
+            sudo python3 "$patcher" "$mnt"
+        done
     fi
 
     sudo sync

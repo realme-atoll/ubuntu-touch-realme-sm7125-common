@@ -34,6 +34,7 @@ deviceinfo_skip_dtbo_partition="true"
 
 deviceinfo_flash_method="fastbootd"
 deviceinfo_use_overlaystore="true"
+deviceinfo_overlays="RMX3081 udfps"
 deviceinfo_system_partition_size="5120M"
 deviceinfo_rootfs_image_sector_size="4096"
 deviceinfo_grid_unit_px="21"
