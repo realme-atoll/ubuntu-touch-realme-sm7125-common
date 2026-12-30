@@ -18,6 +18,12 @@ fi
                 break
             fi
             if printf '%s\n' "$LATEST_MIR" | grep -q 'alloc_buffer'; then
+                # Give lightdm a brief chance to self-recover before restarting it mid-login.
+                sleep 2
+                LATEST_MIR="$(awk '/mirserver: Starting/{buf=""} {buf=buf"\n"$0} END{print buf}' /var/log/lightdm/unity-system-compositor.log 2>/dev/null)"
+                if systemctl is-active --quiet lightdm && printf '%s\n' "$LATEST_MIR" | grep -q 'GLRenderer:' && ! printf '%s\n' "$LATEST_MIR" | grep -q 'alloc_buffer'; then
+                    break
+                fi
                 chmod 0666 /dev/ion /dev/kgsl-3d0 2>/dev/null || true
                 /usr/bin/lxc-attach -n android -- /system/bin/sh -c '/system/bin/chown system:system /dev/ion /dev/kgsl-3d0 2>/dev/null; /system/bin/chmod 0666 /dev/ion /dev/kgsl-3d0 2>/dev/null; /system/bin/killall vendor.qti.hardware.display.allocator-service 2>/dev/null || true' || true
                 sleep 1

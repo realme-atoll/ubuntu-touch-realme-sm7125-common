@@ -34,6 +34,9 @@ Item {
 
     UdfpsHbm {
         id: udfpsHbm
+        width: 0
+        height: 0
+        visible: true
     }
 
     // Lomiri 0.5.0 DeviceConfig::sensorLocationX/Y are quint8 and overflow > 255.
@@ -79,43 +82,12 @@ Item {
         }
     }
 
-    function readSysfsInt(path) {
-        try {
-            var xhr = new XMLHttpRequest();
-            xhr.open("GET", "file://" + path, false);
-            xhr.send();
-            if (xhr.status === 0 || xhr.status === 200) {
-                var v = parseInt((xhr.responseText || "").trim(), 10);
-                if (!isNaN(v))
-                    return v;
-            }
-        } catch (e) {}
-        return -1;
-    }
-
-    function blToAlpha(bl) {
-        var lut = [
-            [0, 255], [100, 239], [190, 235], [300, 223],
-            [415, 214], [619, 193], [823, 170], [1027, 147],
-            [1231, 128], [1435, 105], [1639, 87], [1748, 69],
-            [1843, 64], [1950, 52], [2047, 40], [2560, 32]
-        ];
-        if (bl <= lut[0][0]) return lut[0][1];
-        for (var i = 1; i < lut.length; i++) {
-            if (bl <= lut[i][0]) {
-                var b0 = lut[i - 1][0], a0 = lut[i - 1][1];
-                var b1 = lut[i][0], a1 = lut[i][1];
-                return Math.round(a0 + (a1 - a0) * (bl - b0) / (b1 - b0));
-            }
-        }
-        return lut[lut.length - 1][1];
-    }
-
     property var shellStage: null
     property var shellLauncher: null
     property var greeterView: null
+    property bool hbmEnabled: false
     property bool hbmPressed: false
-    property real cornerDimAlpha: 0.0
+    property bool ringCooldown: false
 
     function findChildByObjectName(item, name) {
         if (!item) return null;
@@ -139,59 +111,61 @@ Item {
             greeterView = findChildByObjectName(udfps.parent, "GreeterView");
     }
 
-    function refreshCornerDimAlpha() {
-        var a = readSysfsInt("/sys/kernel/oppo_display/dim_alpha");
-        if (a <= 0) {
-            var bl = readSysfsInt("/sys/class/backlight/panel0-backlight/brightness");
-            if (bl > 1)
-                a = blToAlpha(bl);
-        }
-        if (a > 0)
-            cornerDimAlpha = Math.min(1.0, a / 255.0);
-    }
-
-    function releaseHbm() {
+    function releaseHbm(allowCooldown) {
+        var wasPressed = hbmPressed;
         hbmPressed = false;
         udfpsHbm.setPressed(false);
+        if (allowCooldown && wasPressed && showOverlay) {
+            ringCooldown = true;
+            ringCooldownTimer.restart();
+        } else {
+            ringCooldownTimer.stop();
+            ringCooldown = false;
+        }
     }
 
-    // Hide immediately on recent apps, launcher drawer, or lockscreen passcode keypad
-    // so pressArea never intercepts bottom-row keypad input during async biometryd teardown.
+    // Hide immediately on recent apps, launcher drawer, passcode keypad, or while
+    // GreeterView fades out after unlock (locked/enabled turn false before biometryd
+    // drops hbmEnabled, which would otherwise flash the FOD ring back onto the screen).
     readonly property bool inSpreadOrDrawer: (shellStage && (shellStage.spreadShown || shellStage.rightEdgeDragProgress > 0)) ||
                                              (shellLauncher && shellLauncher.drawerShown)
-    readonly property bool passwordPromptShown: !!(greeterView && greeterView.passwordPromptShown)
-    readonly property bool showOverlay: udfps.visible && !inSpreadOrDrawer && !passwordPromptShown
+    readonly property bool passwordPromptShown: !!(greeterView && greeterView.visible &&
+                                                   (greeterView.passwordPromptShown || !greeterView.locked || !greeterView.enabled))
+    readonly property bool showOverlay: udfps.visible && udfps.hbmEnabled && !inSpreadOrDrawer && !passwordPromptShown
+
+    onHbmEnabledChanged: {
+        if (hbmEnabled) {
+            resolveShellRefs();
+        }
+    }
 
     onVisibleChanged: {
         if (visible) {
             resolveShellRefs();
-            refreshCornerDimAlpha();
         } else {
-            releaseHbm();
+            releaseHbm(false);
         }
     }
 
     onShowOverlayChanged: {
-        if (showOverlay) {
-            refreshCornerDimAlpha();
-        } else {
-            releaseHbm();
+        if (!showOverlay) {
+            releaseHbm(false);
         }
     }
 
     Component.onCompleted: {
         resolveShellRefs();
-        refreshCornerDimAlpha();
-        cutoutCornerMask.requestPaint();
+        if (cutoutCornerMask.width > 0)
+            cutoutCornerMask.requestPaint();
     }
 
-    Component.onDestruction: releaseHbm()
+    Component.onDestruction: releaseHbm(false)
 
     Timer {
-        interval: 400
-        repeat: true
-        running: udfps.showOverlay && !udfps.hbmPressed
-        onTriggered: udfps.refreshCornerDimAlpha()
+        id: ringCooldownTimer
+        interval: 250
+        repeat: false
+        onTriggered: udfps.ringCooldown = false
     }
 
     Rectangle {
@@ -202,7 +176,7 @@ Item {
         color: "#44000000"
         border.color: "#e6ffffff"
         border.width: Math.max(2, Math.round(udfps.sensorRadius * 0.06))
-        visible: udfps.showOverlay && !udfps.hbmPressed
+        visible: udfps.showOverlay && !udfps.hbmPressed && !udfpsHbm.maskActive && !udfps.ringCooldown
         x: udfps.sensorLocationX - udfps.sensorRadius
         y: udfps.sensorLocationY - udfps.sensorRadius
     }
@@ -213,11 +187,13 @@ Item {
         height: width
         source: Qt.resolvedUrl("udfps_icon_pressed.png")
         smooth: true
-        visible: udfps.showOverlay && udfps.hbmPressed
+        visible: (udfps.showOverlay && udfps.hbmPressed) || udfpsHbm.maskActive
         x: udfps.sensorLocationX - udfps.sensorRadius
         y: udfps.sensorLocationY - udfps.sensorRadius
     }
 
+    // Pre-painted once at alpha=1.0 (kept visible=true) so Qt Quick never defers
+    // Canvas rasterization onto the first tap or applies partial destination-out.
     Canvas {
         id: cutoutCornerMask
         z: 2
@@ -225,24 +201,20 @@ Item {
         height: width
         x: Math.round(udfps.sensorLocationX - width / 2)
         y: Math.round(udfps.sensorLocationY - height / 2)
-        visible: udfps.showOverlay && udfps.hbmPressed && udfps.cornerDimAlpha > 0
-        onWidthChanged: requestPaint()
-        Connections {
-            target: udfps
-            function onCornerDimAlphaChanged() {
-                cutoutCornerMask.requestPaint();
-            }
-        }
+        visible: true
+        opacity: udfpsHbm.maskActive ? udfpsHbm.maskAlpha : 0.0
+        onWidthChanged: if (width > 0) requestPaint()
         onPaint: {
+            if (width <= 0)
+                return;
             var ctx = getContext("2d");
             ctx.reset();
-            if (udfps.cornerDimAlpha <= 0)
-                return;
-            ctx.fillStyle = "rgba(0, 0, 0, " + udfps.cornerDimAlpha.toFixed(3) + ")";
+            ctx.globalCompositeOperation = "source-over";
+            ctx.fillStyle = "rgba(0, 0, 0, 1.0)";
             ctx.fillRect(0, 0, width, height);
             ctx.globalCompositeOperation = "destination-out";
             ctx.beginPath();
-            ctx.arc(width / 2, height / 2, Math.max(1, width / 2 - 1.5), 0, Math.PI * 2, false);
+            ctx.arc(width / 2, height / 2, Math.max(1, width / 2 - 0.5), 0, Math.PI * 2, false);
             ctx.fill();
         }
     }
@@ -264,7 +236,8 @@ Item {
                 mouse.accepted = false;
                 return;
             }
-            udfps.refreshCornerDimAlpha();
+            ringCooldownTimer.stop();
+            udfps.ringCooldown = false;
             udfps.hbmPressed = true;
             udfpsHbm.setPressed(true);
         }
@@ -272,10 +245,10 @@ Item {
             var dx = mouse.x - width / 2;
             var dy = mouse.y - height / 2;
             if (dx * dx + dy * dy > udfps.sensorRadius * udfps.sensorRadius) {
-                udfps.releaseHbm();
+                udfps.releaseHbm(true);
             }
         }
-        onReleased: udfps.releaseHbm()
-        onCanceled: udfps.releaseHbm()
+        onReleased: udfps.releaseHbm(true)
+        onCanceled: udfps.releaseHbm(true)
     }
 }

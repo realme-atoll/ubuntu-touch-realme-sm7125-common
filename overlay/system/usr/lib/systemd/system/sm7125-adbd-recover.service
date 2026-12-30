@@ -1,0 +1,7 @@
+[Unit]
+Description=Recover adbd after transient USB bus reset (FUNCTIONFS_DISABLE)
+After=usb-moded.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/sm7125-adbd-recover.sh

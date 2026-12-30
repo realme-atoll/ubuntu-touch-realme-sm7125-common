@@ -12,7 +12,7 @@ Mirrors the Sailfish `droid-config-realme-sm7125-common` structure for clean mul
 - `overlay/system/` — shared Ubuntu Touch rootfs overlay (`overlaystore`), with `etc/gbinder.d/sm7125.conf` (`ApiLevel = 30`), `etc/profile.d/90-sm7125-qml.sh` (`QML_XHR_ALLOW_FILE_READ=1`), `etc/systemd/user/cameraservice-trust-stored.service.d/`, and boot/daemon helpers split under `usr/local/lib/sm7125/` (`display-init.sh`, `modem-wlan-init.sh`, `camera-hal-init.sh`, `camera-trust-stored.sh`, `audio-apparmor-init.sh`) orchestrated by `usr/local/sbin/sm7125-subsys.sh`
 - `device-overlays/<codename>/overlay/` — per-device `deviceinfo` YAML (cutout + HBM config)
 - `device-overlays/udfps/` — optical UDFPS feature overlay (applied only on `RMX2170` / `RMX3081`):
-  - `qml-plugin/` — `Sm7125.Udfps` (`sm7125udfps_plugin.cpp`, `sm7125udfps.pro`, `qmldir`, prebuilt arm64 `libsm7125udfps.so`)
+  - `qml-plugin/` — `Sm7125.Udfps` (`sm7125udfps_plugin.cpp`, `sm7125udfps.pro`, `qmldir`; compiled from source during `build.sh`)
   - `overlay/` — `UDFPSDimmer.qml`, `udfps_icon_pressed.png`, `tmpfiles.d/sm7125-udfps.conf`, and temporary `repowerd` / `libbiometry.so.2.0.0` overrides
 - `patchers/` — atomic, idempotent QML patchers run by `build.sh` instead of duplicating full stock files:
   - `qmlpatch.py` — shared atomic patch helper
@@ -24,7 +24,21 @@ Mirrors the Sailfish `droid-config-realme-sm7125-common` structure for clean mul
 - `ramdisk-overlay/` — Halium initrd overlay appended during `halium-boot.img` packing
 - `bootanimation/bootanimation.zip` — placeholder bootanimation passed via `TARGET_BOOTANIMATION`
 - `templates/` — `update-binary.sh.tmpl`, `FLASH_INSTRUCTIONS_RECOVERY.txt.tmpl`, `FLASH_INSTRUCTIONS_FASTBOOT.txt.tmpl`
-- `build.sh` — standalone builder (`./ubuntu-touch-realme-sm7125-common/build.sh [-d <codename>] [--hal-only | --boot-only | --rootfs-only | --package-only]`)
+- `build.sh` — standalone builder (`./ubuntu-touch-realme-sm7125-common/build.sh [-d <codename>] [--variant <user|userdebug|eng>] [--hal-only | --boot-only | --rootfs-only | --package-only]`)
+
+## Standalone Build From Scratch (no `gcp_script` required)
+Host prerequisites: standard Halium 11.0 / LineageOS 18.1 build deps plus `repo`, `git`, `curl`, `cpio`, `gzip`, `truncate`, `e2fsprogs` (`mkfs.ext4`, `dumpe2fs`, `tune2fs`, `e2fsck`), `img2simg`, `python3`, `zip`, `sha256sum`, `sudo` (loop-mount + patchers), and either `docker` (recommended) or `qemu-user-static` on x86_64 hosts to compile `Sm7125.Udfps` from source.
+
+```bash
+mkdir -p halium && cd halium
+repo init -u https://github.com/Halium/android.git -b halium-11.0 --git-lfs
+git clone -b halium/11.0 https://github.com/realme-atoll/<CODENAME>-manifest.git .repo/local_manifests
+repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
+./ubuntu-touch-realme-sm7125-common/build.sh -d <CODENAME> --variant userdebug
+```
+
+- `build.sh` checks `.ut-cache/` against upstream `Last-Modified` headers (`curl -z`) so dirty rebuilds pick up newer Ubuntu Touch rootfs / Halium initrd builds automatically. Set `UT_OFFLINE=1` to skip remote checks.
+- Re-running `build.sh` on an already-patched tree skips `hybris-patches` cleanly and re-verifies `patches/0001`–`0004` idempotently.
 
 ## Included Source Patches (`patches/`)
 | Patch | Target | Purpose |

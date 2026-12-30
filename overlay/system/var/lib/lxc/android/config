@@ -56,6 +56,9 @@ lxc.mount.entry = /dev/subsys_a615_zap dev/subsys_a615_zap none bind,create=file
 lxc.mount.entry = /dev/null system/etc/init/surfaceflinger.rc none bind,optional 0 0
 lxc.mount.entry = /dev/null system/etc/init/bootanim.rc none bind,optional 0 0
 
+# Expose merged system+vendor ueventd.rc (bypasses O_NOFOLLOW ELOOP on /vendor/ueventd.rc symlink)
+lxc.mount.entry = /run/sm7125-ueventd.rc system/etc/ueventd.rc none bind,optional 0 0
+
 # Disable Android netd so it cannot delete host ip rules (lookup main) / break Wi-Fi & 4G routing
 lxc.mount.entry = /dev/null system/etc/init/netd.rc none bind,optional 0 0
 

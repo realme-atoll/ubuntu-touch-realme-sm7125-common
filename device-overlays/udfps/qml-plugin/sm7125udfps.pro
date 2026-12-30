@@ -1,6 +1,6 @@
 TEMPLATE = lib
 CONFIG += qt plugin c++11
-QT = qml
+QT = qml quick
 TARGET = sm7125udfps
 
 SOURCES += sm7125udfps_plugin.cpp

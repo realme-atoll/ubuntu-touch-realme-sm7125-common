@@ -10,6 +10,38 @@ from qmlpatch import patch_file
 LABEL = "sm7125-patch-greeter"
 GREETER_REL = "usr/share/lomiri/Greeter/Greeter.qml"
 GREETER_VIEW_REL = "usr/share/lomiri/Greeter/GreeterView.qml"
+INFOGRAPHICS_REL = "usr/share/lomiri/Greeter/Infographics.qml"
+COVER_PAGE_REL = "usr/share/lomiri/Greeter/CoverPage.qml"
+UDFPS_REL_CANDIDATES = (
+    "opt/halium-overlay/usr/share/lomiri/Components/UDFPSDimmer.qml",
+    "usr/share/lomiri/Components/UDFPSDimmer.qml",
+)
+
+COVER_PAGE_MARKER = "id: chargingHint\n        anchors.horizontalCenter: parent.horizontalCenter\n        anchors.bottom: parent.bottom\n        anchors.bottomMargin: units.gu(1.5)\n"
+COVER_PAGE_REPLACEMENTS = [
+    (
+        "        id: chargingHint\n"
+        "        anchors.horizontalCenter: parent.horizontalCenter\n"
+        "        anchors.bottom: parent.bottom\n"
+        "        anchors.bottomMargin: units.gu(5)\n",
+        "        id: chargingHint\n"
+        "        anchors.horizontalCenter: parent.horizontalCenter\n"
+        "        anchors.bottom: parent.bottom\n"
+        "        anchors.bottomMargin: units.gu(1.5)\n",
+    ),
+]
+
+INFOGRAPHICS_MARKER = "infographic.model ? infographic.model.currentDay : 0"
+INFOGRAPHICS_REPLACEMENTS = [
+    (
+        "                if (presentCircleCounter > infographic.model.currentDay && pastCircleCounter >= pastCircles.count) {\n",
+        "                if (presentCircleCounter > (infographic.model ? infographic.model.currentDay : 0) && pastCircleCounter >= pastCircles.count) {\n",
+    ),
+    (
+        "                                to: Gradient.threeColorByIndex(index, infographic.model.currentDay, whiteTheme)\n",
+        "                                to: Gradient.threeColorByIndex(index, infographic.model ? infographic.model.currentDay : 0, whiteTheme)\n",
+    ),
+]
 
 GREETER_MARKER = "!(loader.item && loader.item.passwordPromptShown)"
 GREETER_REPLACEMENTS = [
@@ -57,6 +89,9 @@ def main() -> int:
     root = sys.argv[1] if len(sys.argv) > 1 else "/"
     patch_file(os.path.join(root, GREETER_REL), LABEL, GREETER_MARKER, GREETER_REPLACEMENTS)
     patch_file(os.path.join(root, GREETER_VIEW_REL), LABEL, GREETER_VIEW_MARKER, GREETER_VIEW_REPLACEMENTS)
+    patch_file(os.path.join(root, INFOGRAPHICS_REL), LABEL, INFOGRAPHICS_MARKER, INFOGRAPHICS_REPLACEMENTS)
+    if any(os.path.isfile(os.path.join(root, rel)) for rel in UDFPS_REL_CANDIDATES):
+        patch_file(os.path.join(root, COVER_PAGE_REL), LABEL, COVER_PAGE_MARKER, COVER_PAGE_REPLACEMENTS)
     return 0
 
 

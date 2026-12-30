@@ -1,0 +1,3 @@
+# UBports adbd (1:14.0.0+r45) destroys UsbFfsConnection on FUNCTIONFS_DISABLE
+# and stays stuck offline until restarted and UDC is rebound.
+ACTION=="change", SUBSYSTEM=="android_usb", KERNEL=="android0", ENV{USB_STATE}=="CONFIGURED", RUN+="/bin/systemctl --no-block start sm7125-adbd-recover.service"

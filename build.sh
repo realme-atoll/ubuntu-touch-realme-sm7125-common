@@ -11,6 +11,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TREE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 TARGET_CODENAME="RMX2170"
+export BUILD_VARIANT="${BUILD_VARIANT:-userdebug}"
 MODE="all"
 
 while [[ $# -gt 0 ]]; do
@@ -19,13 +20,17 @@ while [[ $# -gt 0 ]]; do
             TARGET_CODENAME="$2"
             shift 2
             ;;
+        --variant)
+            export BUILD_VARIANT="$2"
+            shift 2
+            ;;
         --hal-only) MODE="hal"; shift ;;
         --boot-only) MODE="boot"; shift ;;
         --rootfs-only) MODE="rootfs"; shift ;;
         --package-only) MODE="package"; shift ;;
         all|--all) MODE="all"; shift ;;
         *)
-            echo "Usage: $0 [-d <codename>] [--hal-only | --boot-only | --rootfs-only | --package-only]" >&2
+            echo "Usage: $0 [-d <codename>] [--variant <user|userdebug|eng>] [--hal-only | --boot-only | --rootfs-only | --package-only]" >&2
             exit 1
             ;;
     esac
@@ -53,22 +58,59 @@ KERNEL_IMAGE_NAME="${deviceinfo_kernel_image_name:-Image.gz}"
 mkdir -p "$OUT_STAGE" "$CACHE_DIR"
 cd "$TREE_ROOT"
 
+download_cached() {
+    local url="$1" dest="$2" label="$3"
+    local tmp="${dest}.part"
+    if [[ -s "$dest" ]]; then
+        if [[ "${UT_OFFLINE:-0}" == "1" ]]; then
+            echo ">>> Using cached ${label} (UT_OFFLINE=1): $dest"
+            return 0
+        fi
+        echo ">>> Checking for newer ${label}..."
+        rm -f "$tmp"
+        if curl -fL -z "$dest" -o "$tmp" "$url"; then
+            if [[ -s "$tmp" ]]; then
+                mv -f "$tmp" "$dest"
+                echo ">>> Updated ${label}: $dest"
+            else
+                rm -f "$tmp"
+                echo ">>> Cached ${label} is already up to date: $dest"
+            fi
+        else
+            rm -f "$tmp"
+            echo "WARNING: Failed to check/refresh ${label}; keeping cached $dest" >&2
+        fi
+        return 0
+    fi
+    echo ">>> Downloading ${label}: $url"
+    rm -f "$tmp"
+    curl -fL -o "$tmp" "$url"
+    mv -f "$tmp" "$dest"
+}
+
 apply_patches() {
     if [[ -f "$TREE_ROOT/hybris-patches/apply-patches.sh" ]]; then
-        echo ">>> Applying Halium hybris-patches"
-        bash "$TREE_ROOT/hybris-patches/apply-patches.sh" --mb
+        if git -C "$TREE_ROOT/bionic" log -n 30 --format=%s 2>/dev/null | grep -qF "(hybris) Add support for get and list of properties."; then
+            echo ">>> Halium hybris-patches already applied; skipping"
+        else
+            echo ">>> Applying Halium hybris-patches"
+            bash "$TREE_ROOT/hybris-patches/apply-patches.sh" --mb
+        fi
     fi
     echo ">>> Applying SM7125 Halium 11.0 patches"
     bash "$SCRIPT_DIR/patches/apply-patches.sh" "$TREE_ROOT"
 }
 
 build_hal() {
+    local hal_marker="$TREE_ROOT/out/.hal_done_ubuntu_${deviceinfo_codename}"
+    rm -f "$hal_marker"
     apply_patches
     set +u
     # shellcheck disable=SC1091
     source build/envsetup.sh
-    lunch "halium_${deviceinfo_codename}-userdebug"
+    lunch "halium_${deviceinfo_codename}-${BUILD_VARIANT}"
     export ALLOW_MISSING_DEPENDENCIES=true
+    export LC_ALL="C.UTF-8"
     # Skip vendor/lineage bootanimation.tar extraction (toybox 0.8.3 tar segfaults on glibc 2.35)
     export TARGET_BOOTANIMATION="$SCRIPT_DIR/bootanimation/bootanimation.zip"
     m -j"$(nproc)" bootimage dtboimage systemimage vendorimage odmimage
@@ -76,6 +118,8 @@ build_hal() {
     cp -f "out/target/product/${deviceinfo_codename}/vendor.img" "$OUT_STAGE/vendor.img"
     cp -f "out/target/product/${deviceinfo_codename}/odm.img" "$OUT_STAGE/odm.img"
     cp -f "out/target/product/${deviceinfo_codename}/system.img" "$OUT_STAGE/android-system.img"
+    mkdir -p "$TREE_ROOT/out"
+    printf 'os_type=ubuntu\ndevice=%s\nvariant=%s\n' "$deviceinfo_codename" "$BUILD_VARIANT" > "$hal_marker"
 }
 
 build_halium_boot() {
@@ -95,10 +139,7 @@ build_halium_boot() {
         kernel_img="$prod_out/kernel"
     fi
 
-    if [[ ! -f "$initrd" ]]; then
-        echo ">>> Downloading Halium dynparts initrd: $deviceinfo_prebuilt_boot_ramdisk_source"
-        curl -fL -o "$initrd" "$deviceinfo_prebuilt_boot_ramdisk_source"
-    fi
+    download_cached "$deviceinfo_prebuilt_boot_ramdisk_source" "$initrd" "Halium dynparts initrd"
 
     if [[ -d "$ramdisk_overlay" ]]; then
         echo ">>> Appending ramdisk-overlay to initrd (official cpio append)"
@@ -151,6 +192,97 @@ build_halium_boot() {
     fi
 }
 
+_OV_ROOT=""
+_OV_MERGED=""
+_ROOTFS_MNT=""
+
+cleanup_rootfs_mounts() {
+    if [[ -n "$_OV_MERGED" ]] && mountpoint -q "$_OV_MERGED" 2>/dev/null; then
+        sudo umount "$_OV_MERGED" || true
+    fi
+    if [[ -n "$_OV_ROOT" ]]; then
+        sudo rm -rf "$_OV_ROOT" || true
+    fi
+    _OV_MERGED=""
+    _OV_ROOT=""
+    if [[ -n "$_ROOTFS_MNT" ]]; then
+        sudo umount "$_ROOTFS_MNT" 2>/dev/null || true
+        rmdir "$_ROOTFS_MNT" 2>/dev/null || true
+        _ROOTFS_MNT=""
+    fi
+}
+
+build_qml_plugin() {
+    local mnt="$1" qml_src="$2" qml_dst="$3"
+    local ubuntu_ver="${deviceinfo_ubuntu_touch_release%%-*}"
+    [[ -n "$ubuntu_ver" ]] || ubuntu_ver="24.04"
+    local stamp cache_dir out_so
+    stamp="$(sha256sum "$qml_src/sm7125udfps.pro" "$qml_src/sm7125udfps_plugin.cpp" | sha256sum | awk '{print $1}')"
+    cache_dir="$CACHE_DIR/qml-plugin-${ubuntu_ver}-${stamp:0:12}"
+    out_so="$cache_dir/libsm7125udfps.so"
+
+    if [[ ! -s "$out_so" ]]; then
+        echo ">>> Building Sm7125.Udfps QML plugin from source (Ubuntu ${ubuntu_ver} arm64)..."
+        mkdir -p "$cache_dir"
+        if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+            docker run --rm --platform linux/arm64 \
+                -v "$qml_src:/src:ro" \
+                -v "$cache_dir:/out" \
+                "ubuntu:${ubuntu_ver}" sh -euc '
+                    export DEBIAN_FRONTEND=noninteractive
+                    apt-get update -qq
+                    apt-get install -y -qq --no-install-recommends g++ make libqt5quick5-gles libqt5quickparticles5-gles qtbase5-gles-dev qtdeclarative5-dev qt5-qmake >/dev/null
+                    mkdir -p /tmp/b && cp /src/sm7125udfps.pro /src/sm7125udfps_plugin.cpp /tmp/b/
+                    cd /tmp/b && qmake sm7125udfps.pro && make -j"$(nproc)"
+                    cp -f /tmp/b/libsm7125udfps.so /out/libsm7125udfps.so
+                '
+        else
+            local host_arch qemu_bin=""
+            host_arch="$(uname -m)"
+            if [[ "$host_arch" != "aarch64" && "$host_arch" != "arm64" ]]; then
+                qemu_bin="$(command -v qemu-aarch64-static || true)"
+                if [[ -z "$qemu_bin" ]]; then
+                    echo "ERROR: Building Sm7125.Udfps requires either Docker or qemu-aarch64-static on ${host_arch}." >&2
+                    exit 1
+                fi
+            fi
+            # Compile inside a disposable overlayfs on top of $mnt so apt-get never modifies
+            # or strips packages (e.g. libqt5gui5-gles / libqt5quick5-gles) from ubuntu-raw.img.
+            _OV_ROOT="$(mktemp -d "${OUT_STAGE}/.qml-ov.XXXXXX")"
+            local ov_upper="$_OV_ROOT/upper" ov_work="$_OV_ROOT/work"
+            _OV_MERGED="$_OV_ROOT/merged"
+            mkdir -p "$ov_upper" "$ov_work" "$_OV_MERGED"
+            if ! sudo mount -t overlay overlay -o "lowerdir=$mnt,upperdir=$ov_upper,workdir=$ov_work" "$_OV_MERGED"; then
+                echo "ERROR: Failed to mount scratch overlayfs for Sm7125.Udfps build; install Docker or enable overlayfs." >&2
+                exit 1
+            fi
+            if [[ -n "$qemu_bin" ]]; then
+                sudo cp -f "$qemu_bin" "$_OV_MERGED/usr/bin/qemu-aarch64-static"
+            fi
+            sudo rm -f "$_OV_MERGED/etc/resolv.conf"
+            sudo cp -f /etc/resolv.conf "$_OV_MERGED/etc/resolv.conf"
+            sudo mkdir -p "$_OV_MERGED/tmp/sm7125udfps-build"
+            sudo cp -f "$qml_src/sm7125udfps.pro" "$qml_src/sm7125udfps_plugin.cpp" "$_OV_MERGED/tmp/sm7125udfps-build/"
+            sudo chroot "$_OV_MERGED" env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive sh -euc '
+                apt-get update -qq
+                apt-get install -y -qq --no-install-recommends g++ make libqt5quick5-gles libqt5quickparticles5-gles qtbase5-gles-dev qtdeclarative5-dev qt5-qmake >/dev/null
+                cd /tmp/sm7125udfps-build && qmake sm7125udfps.pro && make -j"$(nproc)"
+            '
+            sudo cp -f "$_OV_MERGED/tmp/sm7125udfps-build/libsm7125udfps.so" "$out_so"
+            sudo chown "$(id -u):$(id -g)" "$out_so"
+            sudo umount "$_OV_MERGED"
+            sudo rm -rf "$_OV_ROOT"
+            _OV_MERGED=""
+            _OV_ROOT=""
+        fi
+    fi
+
+    echo ">>> Installing Sm7125.Udfps QML plugin -> ${qml_dst#"$mnt"}"
+    sudo mkdir -p "$qml_dst"
+    sudo install -m 0755 "$out_so" "$qml_dst/libsm7125udfps.so"
+    sudo install -m 0644 "$qml_src/qmldir" "$qml_dst/qmldir"
+}
+
 build_rootfs() {
     local tarball="$CACHE_DIR/ubuntu-touch-android9plus-rootfs-arm64.tar.gz"
     local raw_img="$OUT_STAGE/ubuntu-raw.img"
@@ -167,16 +299,13 @@ build_rootfs() {
         exit 1
     fi
 
-    for tool in curl cpio gzip truncate mkfs.ext4 e2fsck img2simg; do
+    for tool in curl cpio gzip truncate mkfs.ext4 e2fsck img2simg python3; do
         command -v "$tool" >/dev/null 2>&1 || {
             echo "ERROR: Missing required host tool '$tool'." >&2
             exit 1
         }
     done
-    if [[ ! -f "$tarball" ]]; then
-        echo ">>> Downloading Ubuntu Touch ${deviceinfo_ubuntu_touch_release} rootfs"
-        curl -fL -o "$tarball" "$ROOTFS_URL"
-    fi
+    download_cached "$ROOTFS_URL" "$tarball" "Ubuntu Touch ${deviceinfo_ubuntu_touch_release} rootfs"
 
     echo ">>> Building Ubuntu Touch sparse system.img (${size_mb}M)"
     rm -f "$raw_img" "$sparse_img"
@@ -188,8 +317,12 @@ build_rootfs() {
     fi
 
     mkdir -p "$mnt"
+    if mountpoint -q "$mnt" 2>/dev/null; then
+        sudo umount "$mnt" || true
+    fi
+    _ROOTFS_MNT="$mnt"
     sudo mount -o loop "$raw_img" "$mnt"
-    trap 'sudo umount "$mnt" 2>/dev/null || true; rmdir "$mnt" 2>/dev/null || true' EXIT
+    trap cleanup_rootfs_mounts EXIT
 
     sudo tar --numeric-owner -xpf "$tarball" -C "$mnt"
     sudo mkdir -p \
@@ -202,10 +335,20 @@ build_rootfs() {
     sudo chmod 0755 "$mnt/var/cache/lomiri-download-manager" "$mnt/var/lib/udisks2"
     sudo chown root:root "$mnt/var/cache/lomiri-download-manager" "$mnt/var/lib/udisks2"
 
+    if sudo test -f "$mnt/etc/system-image/writable-paths"; then
+        for wp_line in \
+            "/var/lib/udisks2                        auto                    persistent  none        none" \
+            "/var/cache/lomiri-download-manager      auto                    persistent  none        none"; do
+            wp_path="${wp_line%% *}"
+            if ! sudo grep -q "^${wp_path}[[:space:]]" "$mnt/etc/system-image/writable-paths"; then
+                printf '%s\n' "$wp_line" | sudo tee -a "$mnt/etc/system-image/writable-paths" >/dev/null
+            fi
+        done
+    fi
+
     sudo cp "$android_sys" "$mnt/var/lib/lxc/android/android-rootfs.img"
     sudo chmod 0644 "$mnt/var/lib/lxc/android/android-rootfs.img"
 
-    printf 'ADBD_SECURE=0\n' | sudo tee "$mnt/etc/default/adbd" >/dev/null
     printf '[service]\nbase: system-image.ubports.com\nhttp_port: 80\nhttps_port: 443\nchannel: %s\ndevice: %s\nbuild_number: 1\n' \
         "$OTA_CHANNEL" "$deviceinfo_codename" | sudo tee "$mnt/etc/system-image/channel.ini" >/dev/null
     sudo ln -sf ../client.ini "$mnt/etc/system-image/config.d/00_default.ini"
@@ -240,11 +383,8 @@ build_rootfs() {
             sudo cp -a "$ov_dir/." "$overlay_dest/"
         fi
         local qml_src="$SCRIPT_DIR/device-overlays/$ov/qml-plugin"
-        if [[ -d "$qml_src" && -f "$qml_src/libsm7125udfps.so" ]]; then
-            local qml_dst="$overlay_dest/usr/lib/aarch64-linux-gnu/qt5/qml/Sm7125/Udfps"
-            echo ">>> Installing Sm7125.Udfps QML plugin -> ${qml_dst#"$mnt"}"
-            sudo mkdir -p "$qml_dst"
-            sudo install -m 0644 "$qml_src/libsm7125udfps.so" "$qml_src/qmldir" "$qml_dst/"
+        if [[ -d "$qml_src" && -f "$qml_src/sm7125udfps.pro" ]]; then
+            build_qml_plugin "$mnt" "$qml_src" "$overlay_dest/usr/lib/aarch64-linux-gnu/qt5/qml/Sm7125/Udfps"
         fi
     done
 
@@ -261,8 +401,7 @@ build_rootfs() {
     fi
 
     sudo sync
-    sudo umount "$mnt"
-    rmdir "$mnt"
+    cleanup_rootfs_mounts
     trap - EXIT
 
     e2fsck -fy "$raw_img" >/dev/null 2>&1 || true
