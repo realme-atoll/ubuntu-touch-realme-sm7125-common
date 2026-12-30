@@ -53,10 +53,75 @@ DEVICE_DIR="$TREE_ROOT/device/realme/${deviceinfo_codename}"
 
 ROOTFS_URL="${deviceinfo_rootfs_url:-$DEFAULT_ROOTFS_URL}"
 OTA_CHANNEL="${deviceinfo_ota_channel:-$DEFAULT_OTA_CHANNEL}"
+UT_RELEASE="${deviceinfo_ubuntu_touch_release:-24.04-2.x}"
 KERNEL_IMAGE_NAME="${deviceinfo_kernel_image_name:-Image.gz}"
 
 mkdir -p "$OUT_STAGE" "$CACHE_DIR"
 cd "$TREE_ROOT"
+
+resolve_latest_ut_release() {
+    if [[ "${UT_OFFLINE:-0}" == "1" || -n "${UT_ROOTFS_URL:-}" ]]; then
+        [[ -n "${UT_ROOTFS_URL:-}" ]] && ROOTFS_URL="$UT_ROOTFS_URL"
+        return 0
+    fi
+    local series="${UT_RELEASE%%-*}"
+    local resolved=""
+    resolved="$(python3 - "$series" "$UT_RELEASE" <<'PY' 2>/dev/null || true
+import json, re, sys, urllib.parse, urllib.request
+
+series, current = sys.argv[1], sys.argv[2]
+url = "https://ci.ubports.com/job/ubuntu-touch-rootfs/api/json?tree=jobs[name,color]"
+with urllib.request.urlopen(url, timeout=15) as resp:
+    data = json.load(resp)
+
+def ver_key(rel):
+    m = re.fullmatch(r"(\d+)\.(\d+)-(\d+)\.x", rel)
+    return tuple(int(x) for x in m.groups()) if m else ()
+
+best = None
+for job in data.get("jobs", []):
+    color = str(job.get("color") or "")
+    if not color.startswith("blue"):
+        continue
+    raw_name = str(job.get("name") or "")
+    decoded = urllib.parse.unquote(raw_name)
+    m = re.fullmatch(r"ubports/(\d+\.\d+-\d+\.x)", decoded)
+    if not m:
+        continue
+    rel = m.group(1)
+    if series and not rel.startswith(series + "-"):
+        continue
+    key = ver_key(rel)
+    if not key:
+        continue
+    if best is None or key > best[0]:
+        best = (key, rel, urllib.parse.quote(urllib.parse.quote(decoded, safe=""), safe=""))
+
+if best:
+    _, rel, enc = best
+    artifact = f"https://ci.ubports.com/job/ubuntu-touch-rootfs/job/{enc}/lastSuccessfulBuild/artifact/ubuntu-touch-android9plus-rootfs-arm64.tar.gz"
+    req = urllib.request.Request(artifact, method="HEAD")
+    with urllib.request.urlopen(req, timeout=15) as head:
+        if 200 <= head.status < 400:
+            print(f"{rel}|{artifact}")
+PY
+)"
+    if [[ "$resolved" == *"|"* ]]; then
+        local new_rel="${resolved%%|*}"
+        local new_url="${resolved#*|}"
+        if [[ "$new_rel" != "$UT_RELEASE" ]]; then
+            echo ">>> Upgrading Ubuntu Touch branch: ${UT_RELEASE} -> ${new_rel}"
+            OTA_CHANNEL="${new_rel}/${OTA_CHANNEL#*/}"
+            rm -f "$CACHE_DIR/ubuntu-touch-android9plus-rootfs-arm64.tar.gz"
+        else
+            echo ">>> Latest Ubuntu Touch ${series} branch: ${new_rel}"
+        fi
+        UT_RELEASE="$new_rel"
+        ROOTFS_URL="$new_url"
+    else
+        echo "WARNING: Could not query latest Ubuntu Touch branch on ci.ubports.com; keeping ${UT_RELEASE}." >&2
+    fi
+}
 
 download_cached() {
     local url="$1" dest="$2" label="$3"
@@ -214,7 +279,7 @@ cleanup_rootfs_mounts() {
 
 build_qml_plugin() {
     local mnt="$1" qml_src="$2" qml_dst="$3"
-    local ubuntu_ver="${deviceinfo_ubuntu_touch_release%%-*}"
+    local ubuntu_ver="${UT_RELEASE%%-*}"
     [[ -n "$ubuntu_ver" ]] || ubuntu_ver="24.04"
     local stamp cache_dir out_so
     stamp="$(sha256sum "$qml_src/sm7125udfps.pro" "$qml_src/sm7125udfps_plugin.cpp" | sha256sum | awk '{print $1}')"
@@ -305,7 +370,8 @@ build_rootfs() {
             exit 1
         }
     done
-    download_cached "$ROOTFS_URL" "$tarball" "Ubuntu Touch ${deviceinfo_ubuntu_touch_release} rootfs"
+    resolve_latest_ut_release
+    download_cached "$ROOTFS_URL" "$tarball" "Ubuntu Touch ${UT_RELEASE} rootfs"
 
     echo ">>> Building Ubuntu Touch sparse system.img (${size_mb}M)"
     rm -f "$raw_img" "$sparse_img"
@@ -414,7 +480,8 @@ package_zips() {
     local stage="$OUT_STAGE/.pkg_stage"
     local stamp rel os_name size_mb size_bytes fb_zip rec_zip
     stamp="$(date +%Y%m%d)"
-    rel="${deviceinfo_ubuntu_touch_release:-24.04-2.x}"
+    resolve_latest_ut_release
+    rel="${UT_RELEASE:-24.04-2.x}"
     os_name="Ubuntu Touch ${rel} (Halium ${deviceinfo_halium_version:-11}.0)"
     size_mb="${deviceinfo_system_partition_size%M}"
     size_bytes="$(( size_mb * 1024 * 1024 ))"
