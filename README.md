@@ -13,7 +13,7 @@ Mirrors the Sailfish `droid-config-realme-sm7125-common` structure for clean mul
 - `device-overlays/<codename>/overlay/` — per-device `deviceinfo` YAML (cutout + HBM config)
 - `device-overlays/udfps/` — optical UDFPS feature overlay (applied only on `RMX2170` / `RMX3081`):
   - `qml-plugin/` — `Sm7125.Udfps` (`sm7125udfps_plugin.cpp`, `sm7125udfps.pro`, `qmldir`; compiled from source during `build.sh`)
-  - `overlay/` — `UDFPSDimmer.qml`, `udfps_icon_pressed.png`, `tmpfiles.d/sm7125-udfps.conf`, and temporary `repowerd` / `libbiometry.so.2.0.0` overrides
+  - `overlay/` — `UdfpsOverlay.qml`, `udfps_icon_pressed.png`, `tmpfiles.d/sm7125-udfps.conf`, and temporary `repowerd` / `libbiometry.so.2.0.0` overrides
 - `patchers/` — atomic, idempotent QML patchers run by `build.sh` instead of duplicating full stock files:
   - `qmlpatch.py` — shared atomic patch helper
   - `sm7125-patch-greeter.py` — `Greeter.qml` / `GreeterView.qml` wake timing & passcode-page gating
@@ -53,4 +53,4 @@ repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
 | :--- | :--- |
 | `usr/sbin/repowerd` | Emits `HighBrightnessModeChange` even when state already matches; points at `/run/sm7125-udfps/hbm_state` so opening lockscreen/enroll never flickers panel brightness |
 | `usr/lib/aarch64-linux-gnu/libbiometry.so.2.0.0` | Drives `repowerd` HBM signaling during UDFPS enroll/verify/identify/cancel lifecycle |
-| `usr/share/lomiri/Components/UDFPSDimmer.qml` | Fixes `quint8` sensor coordinate overflow, hides on spread/drawer/passcode keypad, and delegates hardware HBM sysfs strictly to `Sm7125.Udfps` |
+| `usr/share/lomiri/Components/UdfpsOverlay.qml` | Fixes `quint8` sensor coordinate overflow, hides on spread/drawer/passcode keypad, and delegates hardware HBM sysfs strictly to `Sm7125.Udfps` |

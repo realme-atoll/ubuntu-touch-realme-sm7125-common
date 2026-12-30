@@ -13,8 +13,8 @@ GREETER_VIEW_REL = "usr/share/lomiri/Greeter/GreeterView.qml"
 INFOGRAPHICS_REL = "usr/share/lomiri/Greeter/Infographics.qml"
 COVER_PAGE_REL = "usr/share/lomiri/Greeter/CoverPage.qml"
 UDFPS_REL_CANDIDATES = (
-    "opt/halium-overlay/usr/share/lomiri/Components/UDFPSDimmer.qml",
-    "usr/share/lomiri/Components/UDFPSDimmer.qml",
+    "opt/halium-overlay/usr/share/lomiri/Components/UdfpsOverlay.qml",
+    "usr/share/lomiri/Components/UdfpsOverlay.qml",
 )
 
 COVER_PAGE_MARKER = "id: chargingHint\n        anchors.horizontalCenter: parent.horizontalCenter\n        anchors.bottom: parent.bottom\n        anchors.bottomMargin: units.gu(1.5)\n"

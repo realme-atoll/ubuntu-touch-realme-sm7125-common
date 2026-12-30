@@ -20,7 +20,7 @@ constexpr const char *kDimlayerPath = "/sys/kernel/oppo_display/dimlayer_hbm";
 constexpr const char *kFpPressPath = "/sys/kernel/oppo_display/notify_fppress";
 constexpr const char *kHbmPath = "/sys/kernel/oppo_display/hbm";
 constexpr const char *kDimAlphaPath = "/sys/kernel/oppo_display/dim_alpha";
-constexpr int kFrameWaitTimeoutMs = 250;
+constexpr int kFrameWaitTimeoutMs = 800;
 constexpr int kDisarmCommitDelayMs = 30;
 constexpr qreal kDefaultMaskAlpha = 194.0 / 255.0;
 
@@ -184,8 +184,10 @@ private slots:
                 std::lock_guard<std::mutex> lock(mMutex);
                 mHbmOn = false;
                 mSynced = false;
-                mStage = Stage::WaitSwap;
-                mStageSince = std::chrono::steady_clock::now();
+                if (mStage == Stage::WaitOff) {
+                    mStage = Stage::WaitSwap;
+                    mStageSince = std::chrono::steady_clock::now();
+                }
             }
             mCv.notify_all();
         }
@@ -352,6 +354,7 @@ private:
                     mCv.notify_all();
                 }
             } else if (job == Job::Disarm) {
+                writeSysfs(kDimlayerPath, "0");
                 writeSysfs(kFpPressPath, "0");
                 std::lock_guard<std::mutex> lock(mMutex);
                 mDelayDisarm = false;
@@ -367,17 +370,17 @@ private:
                         mTargetPressed = false;
                     }
                     mSynced = false;
-                    mDelayDisarm = false;
                     mStage = Stage::Disarm;
+                    mDelayDisarm = true;
+                    mStageSince = std::chrono::steady_clock::now();
                     reqSeq = ++mMaskReqSeq;
                 }
                 postMask(false, reqSeq);
                 writeSysfs(kHbmPath, "0");
                 writeSysfs(kDimlayerPath, "0");
-                writeSysfs(kFpPressPath, "0");
                 std::lock_guard<std::mutex> lock(mMutex);
                 mHbmOn = false;
-                mStage = Stage::Idle;
+                mStageSince = std::chrono::steady_clock::now();
             }
         }
     }

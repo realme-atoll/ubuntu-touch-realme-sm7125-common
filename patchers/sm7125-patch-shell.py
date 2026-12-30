@@ -10,8 +10,8 @@ from qmlpatch import patch_file
 LABEL = "sm7125-patch-shell"
 SHELL_REL = "usr/share/lomiri/Shell.qml"
 UDFPS_REL_CANDIDATES = (
-    "opt/halium-overlay/usr/share/lomiri/Components/UDFPSDimmer.qml",
-    "usr/share/lomiri/Components/UDFPSDimmer.qml",
+    "opt/halium-overlay/usr/share/lomiri/Components/UdfpsOverlay.qml",
+    "usr/share/lomiri/Components/UdfpsOverlay.qml",
 )
 
 SHELL_MARKER = "hbmEnabled: Powerd.highBrightnessModeEnabled"
@@ -23,7 +23,7 @@ SHELL_REPLACEMENTS = [
         "        /* Dimmer overlay must cover everything. */\n"
         "        z: 100\n"
         "    }\n",
-        "    UDFPSDimmer {\n"
+        "    UdfpsOverlay {\n"
         "        // Keep overlay visible so cutoutCornerMask stays in scene graph during HBM teardown.\n"
         "        visible: true\n"
         "        hbmEnabled: Powerd.highBrightnessModeEnabled\n"
