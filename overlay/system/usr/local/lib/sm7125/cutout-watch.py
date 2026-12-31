@@ -3,7 +3,8 @@
 
 Single-threaded select.poll() loop over logcat stdout and libsystemd sd-bus
 (zero polling, 0% CPU when idle). Mirrors state to /run/sm7125-cutout/active,
-owns org.sm7125.Cutout on the system D-Bus, answers Introspect/GetActive, and
+toggles /run/sm7125-cutout/front-active for FolderListModel watchers, owns
+org.sm7125.Cutout on the system D-Bus, answers Introspect/GetActive, and
 emits org.sm7125.Cutout.FrontCameraChanged(boolean).
 """
 
@@ -19,6 +20,7 @@ import time
 
 STATE_DIR = "/run/sm7125-cutout"
 STATE_FILE = os.path.join(STATE_DIR, "active")
+ACTIVE_MARKER = os.path.join(STATE_DIR, "front-active")
 DBUS_SERVICE = b"org.sm7125.Cutout"
 DBUS_PATH = b"/org/sm7125/Cutout"
 DBUS_IFACE = b"org.sm7125.Cutout"
@@ -207,6 +209,15 @@ def _publish(active: bool) -> None:
         fh.write("1\n" if active else "0\n")
     os.chmod(tmp, 0o644)
     os.replace(tmp, STATE_FILE)
+    if active:
+        fd = os.open(ACTIVE_MARKER, os.O_CREAT | os.O_WRONLY, 0o644)
+        os.close(fd)
+        os.chmod(ACTIVE_MARKER, 0o644)
+    else:
+        try:
+            os.unlink(ACTIVE_MARKER)
+        except FileNotFoundError:
+            pass
 
     if _sd_lib is not None and _sd_bus is not None:
         rc = _sd_lib.sd_bus_emit_signal(

@@ -9,7 +9,72 @@ from qmlpatch import patch_file
 
 LABEL = "sm7125-patch-panel"
 PANEL_REL = "usr/share/lomiri/Panel/WithCutouts/LomiriPanel/PanelItemRow.qml"
+WIZARD_REL = "usr/share/lomiri/Wizard/Page.qml"
 MARKER = "leftCutoutMargin"
+WIZARD_MARKER = "sm7125-wizard-cutouts"
+
+WIZARD_REPLACEMENTS = [
+    (
+        "import Wizard 0.1\n",
+        "import Wizard 0.1\n"
+        "import Utils 0.1\n",
+    ),
+    (
+        "        // indicators\n"
+        "        Row {\n"
+        "            id: indicatorRow\n"
+        "            visible: !customTitle\n"
+        "            anchors {\n"
+        "                top: parent.top\n"
+        "                right: parent.right\n"
+        "                topMargin: units.gu(.5)\n"
+        "                rightMargin: units.gu(.5)\n"
+        "            }\n",
+        "        // sm7125-wizard-cutouts: clear punch-hole/rounded-corner cutouts on setup wizard bar.\n"
+        "        property int sm7125CutoutsRev: 0\n"
+        "\n"
+        "        DisplayCutoutsModel {\n"
+        "            id: wizardCutoutsModel\n"
+        "            expanded: false\n"
+        "            orientation: titleRect.parent && titleRect.parent.width <= titleRect.parent.height ? Qt.PortraitOrientation : Qt.LandscapeOrientation\n"
+        "            enabled: true\n"
+        "            onModelReset: titleRect.sm7125CutoutsRev++\n"
+        "        }\n"
+        "\n"
+        "        // indicators\n"
+        "        Row {\n"
+        "            id: indicatorRow\n"
+        "            visible: !customTitle\n"
+        "            anchors {\n"
+        "                top: parent.top\n"
+        "                right: parent.right\n"
+        "                topMargin: {\n"
+        "                    titleRect.sm7125CutoutsRev;\n"
+        "                    let cutoutH = 0;\n"
+        "                    for (let i = 0; i < wizardCutoutsModel.rowCount(); i++) {\n"
+        "                        const c = wizardCutoutsModel.data(wizardCutoutsModel.index(i, 0));\n"
+        "                        if (c && c.height > cutoutH) {\n"
+        "                            cutoutH = c.height;\n"
+        "                        }\n"
+        "                    }\n"
+        "                    return cutoutH > 0 ? Math.max(units.gu(.5), (cutoutH - indicatorRow.height) / 2) : units.gu(.5);\n"
+        "                }\n"
+        "                rightMargin: {\n"
+        "                    titleRect.sm7125CutoutsRev;\n"
+        "                    let margin = units.gu(.5);\n"
+        "                    if (titleRect.width > 0) {\n"
+        "                        for (let i = 0; i < wizardCutoutsModel.rowCount(); i++) {\n"
+        "                            const c = wizardCutoutsModel.data(wizardCutoutsModel.index(i, 0));\n"
+        "                            if (c && c.x + c.width >= titleRect.width - 2) {\n"
+        "                                margin = Math.max(margin, Math.ceil(titleRect.width - c.x));\n"
+        "                            }\n"
+        "                        }\n"
+        "                    }\n"
+        "                    return margin;\n"
+        "                }\n"
+        "            }\n",
+    ),
+]
 
 REPLACEMENTS = [
     (
@@ -159,6 +224,7 @@ REPLACEMENTS = [
 def main() -> int:
     root = sys.argv[1] if len(sys.argv) > 1 else "/"
     patch_file(os.path.join(root, PANEL_REL), LABEL, MARKER, REPLACEMENTS)
+    patch_file(os.path.join(root, WIZARD_REL), LABEL, WIZARD_MARKER, WIZARD_REPLACEMENTS)
     return 0
 
 
