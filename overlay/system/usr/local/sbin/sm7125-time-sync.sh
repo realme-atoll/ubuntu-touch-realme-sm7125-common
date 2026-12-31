@@ -36,7 +36,7 @@ restore_if_epoch() {
         esac
     fi
     if [ -r /mnt/vendor/persist/time/ats_2 ]; then
-        ATS_S=$(python3 -c 'import struct; f=open("/mnt/vendor/persist/time/ats_2","rb"); print(struct.unpack("<Q", f.read(8))[0] // 1000); f.close()' 2>/dev/null || echo 0)
+        ATS_S=$(python3 -B -c 'import struct; f=open("/mnt/vendor/persist/time/ats_2","rb"); d=f.read(8); f.close(); print(struct.unpack("<Q", d)[0] // 1000 if len(d)==8 else 0)' 2>/dev/null || echo 0)
         case "$ATS_S" in
             ''|*[!0-9]*) ;;
             *) [ "$ATS_S" -gt "$BEST_OFF_S" ] && BEST_OFF_S="$ATS_S" ;;

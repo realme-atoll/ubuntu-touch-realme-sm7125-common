@@ -24,7 +24,7 @@ ensure_waydroid_binder
 mkdir -p /var/lib/udisks2 /var/cache/lomiri-download-manager 2>/dev/null || true
 
 sh "$LIB/display-init.sh"
-sh "$LIB/camera-hal-init.sh" &
+( sh "$LIB/camera-hal-init.sh" & )
 sh "$LIB/modem-wlan-init.sh" subsys
 
 # Hold /dev/subsys_modem open BEFORE waiting for WLAN FW so modem + WLAN PD boot.
@@ -37,6 +37,6 @@ ensure_main_route
 sh "$LIB/audio-apparmor-init.sh"
 
 /usr/local/sbin/sm7125-time-sync.sh sync 2>/dev/null || true
-(sleep 30; /usr/local/sbin/sm7125-time-sync.sh sync 2>/dev/null || true) &
+( (sleep 30; /usr/local/sbin/sm7125-time-sync.sh sync 2>/dev/null || true) & )
 
 exec sleep infinity

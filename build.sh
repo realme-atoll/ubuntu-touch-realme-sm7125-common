@@ -166,17 +166,17 @@ build_rootfs() {
     download_cached "$ROOTFS_URL" "$tarball" "Ubuntu Touch ${UT_RELEASE} rootfs"
 
     echo ">>> Building Ubuntu Touch sparse system.img (${size_mb}M)"
+    mkdir -p "$mnt"
+    mountpoint -q "$mnt" 2>/dev/null && sudo umount "$mnt"
     rm -f "$raw_img" "$sparse_img"
     truncate -s "${size_mb}M" "$raw_img"
     mkfs.ext4 -F -b 4096 -L ubuntu "$raw_img" >/dev/null
     # Kernel 4.14 does not support ext4 orphan_file enabled by newer e2fsprogs
     dumpe2fs -h "$raw_img" 2>/dev/null | grep -q orphan_file && tune2fs -O '^orphan_file' "$raw_img" >/dev/null
 
-    mkdir -p "$mnt"
-    mountpoint -q "$mnt" 2>/dev/null && { sudo umount "$mnt" || true; }
     _ROOTFS_MNT="$mnt"
-    sudo mount -o loop "$raw_img" "$mnt"
     trap cleanup_rootfs_mounts EXIT
+    sudo mount -o loop "$raw_img" "$mnt"
 
     sudo tar --numeric-owner -xpf "$tarball" -C "$mnt"
     sudo mkdir -p \
@@ -305,7 +305,7 @@ package_zips() {
         "$mkfs_bin" -F -q -t ext4 -b 4096 -L dummy "$stage/images/dummy-ext4.img"
     fi
 
-    python3 "$SCRIPT_DIR/scripts/render_installer.py" \
+    python3 -B "$SCRIPT_DIR/scripts/render_installer.py" \
         "$SCRIPT_DIR/templates" "$stage" "$os_name" "$deviceinfo_codename" "$size_bytes"
 
     rm -f "$rec_zip" "$fb_zip"

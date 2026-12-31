@@ -18,6 +18,8 @@ Mirrors the Sailfish `droid-config-realme-sm7125-common` structure for clean mul
   - `qmlpatch.py` — shared atomic patch helper
   - `sm7125-patch-greeter.py` — `Greeter.qml` / `GreeterView.qml` wake timing & passcode-page gating
   - `sm7125-patch-panel.py` — `PanelItemRow.qml` expanded panel cutout clearance
+  - `sm7125-patch-cutout.py` — inject system-wide `CutoutOverlay` into `Shell.qml`
+  - `sm7125-patch-shell.py` — keep `UdfpsOverlay` mounted during HBM teardown in `Shell.qml`
   - `sm7125-patch-camera.py` — `camera-app.qml` flags + undefined orientation guard, `ShootFeedback.qml`, default EXIF
   - `sm7125-patch-storage.py` — include `f2fs` `/userdata` in Settings `Total storage`
 - `patches/` — Halium 11.0 source patches (`0001`–`0004`) and `apply-patches.sh`

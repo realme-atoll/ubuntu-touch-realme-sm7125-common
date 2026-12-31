@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Patch camera.ubports QML for SM7125 shutter feedback, EXIF, and undefined orientation."""
 
+import glob
 import os
 import sys
 
@@ -8,9 +9,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qmlpatch import patch_file
 
 LABEL = "sm7125-patch-camera"
-APP_REL = "usr/share/click/preinstalled/camera.ubports/4.2.1/qml/camera-app.qml"
-FEEDBACK_REL = "usr/share/click/preinstalled/camera.ubports/4.2.1/qml/Viewfinder/ShootFeedback.qml"
-OVERLAY_REL = "usr/share/click/preinstalled/camera.ubports/4.2.1/qml/Viewfinder/ViewFinderOverlay.qml"
+CAMERA_BASE_REL = "usr/share/click/preinstalled/camera.ubports"
+APP_REL = "qml/camera-app.qml"
+FEEDBACK_REL = "qml/Viewfinder/ShootFeedback.qml"
+OVERLAY_REL = "qml/Viewfinder/ViewFinderOverlay.qml"
 
 APP_REPLACEMENTS = [
     (
@@ -38,11 +40,24 @@ OVERLAY_REPLACEMENTS = [
 ]
 
 
+def _resolve_camera_dir(root: str) -> str:
+    base = os.path.join(root, CAMERA_BASE_REL)
+    current = os.path.join(base, "current")
+    if os.path.isdir(current):
+        return current
+    candidates = sorted(
+        p for p in glob.glob(os.path.join(base, "*"))
+        if os.path.isdir(os.path.join(p, "qml"))
+    )
+    return candidates[-1] if candidates else os.path.join(base, "4.2.1")
+
+
 def main() -> int:
     root = sys.argv[1] if len(sys.argv) > 1 else "/"
-    patch_file(os.path.join(root, APP_REL), LABEL, "angleToSensorOrientation[sensorOrientation] !== undefined", APP_REPLACEMENTS)
-    patch_file(os.path.join(root, FEEDBACK_REL), LABEL, "sm7125-shoot-feedback", FEEDBACK_REPLACEMENTS)
-    patch_file(os.path.join(root, OVERLAY_REL), LABEL, "sm7125-exif", OVERLAY_REPLACEMENTS)
+    cam_dir = _resolve_camera_dir(root)
+    patch_file(os.path.join(cam_dir, APP_REL), LABEL, "angleToSensorOrientation[sensorOrientation] !== undefined", APP_REPLACEMENTS)
+    patch_file(os.path.join(cam_dir, FEEDBACK_REL), LABEL, "sm7125-shoot-feedback", FEEDBACK_REPLACEMENTS)
+    patch_file(os.path.join(cam_dir, OVERLAY_REL), LABEL, "sm7125-exif", OVERLAY_REPLACEMENTS)
     return 0
 
 

@@ -3,3 +3,5 @@
 /var/cache/fontconfig/** r,
 owner @{HOME}/.cache/fontconfig/{,**} rwk,
 owner @{HOME}/.fontconfig/{,**} rwk,
+# Base profile grants /run/user/*/orcexec* rw without m, blocking GStreamer ORC JIT
+owner /run/user/[0-9]*/orcexec* rwm,

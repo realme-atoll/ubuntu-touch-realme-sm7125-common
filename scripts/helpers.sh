@@ -13,7 +13,7 @@ resolve_latest_ut_release() {
     fi
     local series="${UT_RELEASE%%-*}"
     local resolved=""
-    resolved="$(python3 "$SCRIPT_DIR/scripts/resolve_release.py" "$series" 2>/dev/null || true)"
+    resolved="$(python3 -B "$SCRIPT_DIR/scripts/resolve_release.py" "$series" 2>/dev/null || true)"
     if [[ "$resolved" == *"|"* ]]; then
         local new_rel="${resolved%%|*}"
         local new_url="${resolved#*|}"
@@ -74,22 +74,39 @@ apply_patches() {
     bash "$SCRIPT_DIR/patches/apply-patches.sh" "$TREE_ROOT"
 }
 
-cleanup_rootfs_mounts() {
+_cleanup_ov_mounts() {
+    local busy=0 sub
     if [[ -n "$_OV_MERGED" ]]; then
         for sub in dev/pts dev sys proc; do
-            mountpoint -q "$_OV_MERGED/$sub" 2>/dev/null && sudo umount "$_OV_MERGED/$sub" || true
+            if mountpoint -q "$_OV_MERGED/$sub" 2>/dev/null; then
+                sudo umount "$_OV_MERGED/$sub" || busy=1
+            fi
         done
         if mountpoint -q "$_OV_MERGED" 2>/dev/null; then
-            sudo umount "$_OV_MERGED" || true
+            sudo umount "$_OV_MERGED" || busy=1
         fi
     fi
     if [[ -n "$_OV_ROOT" ]]; then
-        sudo rm -rf "$_OV_ROOT" || true
+        if (( busy )) || { [[ -n "$_OV_MERGED" ]] && awk -v p="$_OV_MERGED" '$2 == p || index($2, p "/") == 1 { found = 1 } END { exit !found }' /proc/mounts; }; then
+            echo "WARNING: Leaving $_OV_ROOT in place because mounts under $_OV_MERGED are still active." >&2
+            return 1
+        fi
+        sudo rm -rf "$_OV_ROOT" || return 1
     fi
     _OV_MERGED=""
     _OV_ROOT=""
+    return 0
+}
+
+cleanup_rootfs_mounts() {
+    _cleanup_ov_mounts || true
     if [[ -n "$_ROOTFS_MNT" ]]; then
-        sudo umount "$_ROOTFS_MNT" 2>/dev/null || true
+        if mountpoint -q "$_ROOTFS_MNT" 2>/dev/null; then
+            if ! sudo umount "$_ROOTFS_MNT"; then
+                echo "WARNING: Leaving $_ROOTFS_MNT mounted because unmount failed." >&2
+                return 0
+            fi
+        fi
         rmdir "$_ROOTFS_MNT" 2>/dev/null || true
         _ROOTFS_MNT=""
     fi
@@ -158,13 +175,10 @@ build_qml_plugin() {
             '
             sudo cp -f "$_OV_MERGED/tmp/sm7125udfps-build/libsm7125udfps.so" "$out_so"
             sudo chown "$(id -u):$(id -g)" "$out_so"
-            for sub in dev/pts dev sys proc; do
-                mountpoint -q "$_OV_MERGED/$sub" 2>/dev/null && sudo umount "$_OV_MERGED/$sub" || true
-            done
-            sudo umount "$_OV_MERGED"
-            sudo rm -rf "$_OV_ROOT"
-            _OV_MERGED=""
-            _OV_ROOT=""
+            _cleanup_ov_mounts || {
+                echo "ERROR: Failed to cleanly unmount scratch overlayfs $_OV_MERGED" >&2
+                exit 1
+            }
         fi
     fi
 

@@ -243,6 +243,14 @@ def _publish(active: bool) -> None:
         )
 
 
+def _classify_line(line: str):
+    if OPEN_RE.search(line):
+        return True
+    if CLOSE_RE.search(line):
+        return False
+    return None
+
+
 def _sleep_servicing_dbus(seconds: float) -> None:
     deadline = time.monotonic() + seconds
     while _running:
@@ -262,7 +270,7 @@ def _sleep_servicing_dbus(seconds: float) -> None:
                 else:
                     _close_sdbus()
                     bus_fd = -1
-        events = poller.poll(int(rem * 1000))
+        events = poller.poll(max(1, int(rem * 1000)))
         for fd, ev in events:
             if fd == _stop_r:
                 return
@@ -341,10 +349,9 @@ def main() -> int:
                                     while b"\n" in buf:
                                         raw_line, buf = buf.split(b"\n", 1)
                                         line = raw_line.decode("utf-8", errors="replace")
-                                        if OPEN_RE.search(line):
-                                            _publish(True)
-                                        elif CLOSE_RE.search(line):
-                                            _publish(False)
+                                        state = _classify_line(line)
+                                        if state is not None:
+                                            _publish(state)
                             elif ev & (select.POLLHUP | select.POLLERR):
                                 log_closed = True
                     if log_closed:
@@ -364,6 +371,11 @@ def main() -> int:
                 _sleep_servicing_dbus(2.0)
     finally:
         _close_sdbus()
+        for fd in (_stop_r, _stop_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
     return 0
 
