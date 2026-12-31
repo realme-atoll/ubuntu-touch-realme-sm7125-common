@@ -235,7 +235,7 @@ build_rootfs() {
         local patcher
         for patcher in "$SCRIPT_DIR"/patchers/sm7125-patch-*.py; do
             [[ -f "$patcher" ]] || continue
-            sudo python3 "$patcher" "$mnt"
+            sudo python3 -B "$patcher" "$mnt"
         done
     fi
 
