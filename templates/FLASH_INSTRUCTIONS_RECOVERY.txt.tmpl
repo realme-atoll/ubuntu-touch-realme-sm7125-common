@@ -1,13 +1,21 @@
 __OS_NAME__ - __DEVICE__ (Recovery)
 
+Prerequisites:
+  - Unlocked bootloader and matching Android 11 firmware for __DEVICE__.
+  - Back up your data off the phone (Clean Flash erases internal storage).
+
 Clean Flash (from Android / Realme UI / Sailfish OS / Droidian):
   1. Boot into OrangeFox / TWRP recovery.
-  2. Flash this recovery zip.
+  2. If coming from encrypted Android (or if /tmp is too small for staging),
+     Format Data (type 'yes') first so /data is unencrypted and writable.
+  3. Flash this recovery zip.
      The installer automatically clears all existing logical partitions inside super,
-     creates system, vendor, odm, and flashes boot, dtbo, system, vendor, odm.
-  3. Format Data (unencrypted; ext4 recommended, or default — before or after flashing).
-     (Only required once when coming from another OS.)
-  4. Reboot to System.
+     creates system, vendor, odm (plus dummy system_ext/product when space allows),
+     and flashes boot, dtbo (if present), system, vendor, and odm.
+  4. If you did not Format Data in step 2, Format Data (type 'yes') now.
+     (Default f2fs matches fstab.default; ext4 also works. Only required once
+     when coming from another OS.)
+  5. Reboot to System.
 
 Dirty Flash / Update (existing __OS_NAME__ install, keeps userdata):
   1. Boot into recovery.

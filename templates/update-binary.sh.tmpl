@@ -53,7 +53,7 @@ ui_print "- Staging dir: $WORK"
 __SIZE_VARS__
 
 ui_print "- Unmounting partitions..."
-for mp in $(awk '$1 ~ "^/dev/block/(mapper/|dm-)" {print $2}' /proc/mounts 2>/dev/null); do
+for mp in $(awk '$1 ~ "^/dev/block/(mapper/|dm-)" && $2 != "/data" && $2 != "/sdcard" {print $2}' /proc/mounts 2>/dev/null); do
     umount "$mp" >/dev/null 2>&1 || umount -l "$mp" >/dev/null 2>&1 || true
 done
 
