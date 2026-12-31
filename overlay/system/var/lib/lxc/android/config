@@ -69,5 +69,6 @@ lxc.mount.entry = /dev/null system/etc/init/flags_health_check.rc none bind,opti
 
 # Disable vendor daemons unused/crash-looping under UT (vibrator handled by hfd-service; dataqti/dataadpl need USB rmnet)
 lxc.mount.entry = /dev/null vendor/etc/init/android.hardware.vibrator@1.0-service.rc none bind,optional 0 0
+lxc.mount.entry = /run/sm7125-vendor-manifest.xml vendor/etc/vintf/manifest.xml none bind,optional 0 0
 lxc.mount.entry = /dev/null vendor/etc/init/dataqti.rc none bind,optional 0 0
 lxc.mount.entry = /dev/null vendor/etc/init/dataadpl.rc none bind,optional 0 0

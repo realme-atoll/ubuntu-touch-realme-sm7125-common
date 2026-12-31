@@ -8,7 +8,19 @@ ensure_main_route() {
     ip -6 rule show 2>/dev/null | grep -q "lookup main" || ip -6 rule add from all lookup main pref 31000 2>/dev/null || true
 }
 
+ensure_waydroid_binder() {
+    # Expose isolated anbox-* binderfs nodes for user-installed Waydroid.
+    [ -d /dev/binderfs ] && grep -q ' /dev/binderfs ' /proc/mounts || return 0
+    for b in anbox-binder anbox-hwbinder anbox-vndbinder; do
+        if [ -e "/dev/binderfs/$b" ]; then
+            chmod 0666 "/dev/binderfs/$b" 2>/dev/null || true
+            [ -e "/dev/$b" ] || ln -sf "/dev/binderfs/$b" "/dev/$b" 2>/dev/null || true
+        fi
+    done
+}
+
 ensure_main_route
+ensure_waydroid_binder
 mkdir -p /var/lib/udisks2 /var/cache/lomiri-download-manager 2>/dev/null || true
 
 sh "$LIB/display-init.sh"
