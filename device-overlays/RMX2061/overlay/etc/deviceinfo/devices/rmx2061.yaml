@@ -23,13 +23,13 @@ rmx2061:
     FlashlightSwitchPath: /sys/class/leds/led:switch_2/brightness
     FlashlightSimpleEnableValue: 255
     FlashlightSimpleDisableValue: 0
-    CollapsedPanelHeight: 120
+    CollapsedPanelHeight: 108
     DisplayCutoutsCollapsed:
-        - 0 0 257 120
-        - 1036 0 44 120
+        - 0 0 253 108
+        - 1036 0 44 108
     DisplayCutoutsCollapsedLight:
-        - 0 0 257 120
-        - 1036 0 44 120
+        - 0 0 253 108
+        - 1036 0 44 108
     DisplayCutoutsExpanded:
-        - 0 0 257 150
+        - 0 0 253 150
         - 1036 0 44 150

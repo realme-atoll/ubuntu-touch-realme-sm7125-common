@@ -23,13 +23,13 @@ rmx3081:
     FlashlightSwitchPath: /sys/class/leds/led:switch_2/brightness
     FlashlightSimpleEnableValue: 255
     FlashlightSimpleDisableValue: 0
-    CollapsedPanelHeight: 120
+    CollapsedPanelHeight: 110
     DisplayCutoutsCollapsed:
-        - 0 0 154 120
-        - 1036 0 44 120
+        - 0 0 154 110
+        - 1036 0 44 110
     DisplayCutoutsCollapsedLight:
-        - 0 0 154 120
-        - 1036 0 44 120
+        - 0 0 154 110
+        - 1036 0 44 110
     DisplayCutoutsExpanded:
         - 0 0 154 150
         - 1036 0 44 150
