@@ -64,12 +64,13 @@ public:
     ~UdfpsHbm() override {
         detachWindow(mWindow.data());
         {
-            std::lock_guard<std::mutex> lock(mMutex);
+            std::unique_lock<std::mutex> lock(mMutex);
             mExit = true;
             mTargetPressed = false;
             ++mSeq;
             ++mMaskReqSeq;
             mStage = Stage::Idle;
+            mCv.wait(lock, [this] { return mActiveRenderSlots == 0; });
         }
         mCv.notify_all();
         if (mWorker.joinable()) {
@@ -101,7 +102,7 @@ public:
                     mStage = Stage::Disarm;
                     mDelayDisarm = false;
                 }
-            } else if (mStage == Stage::WaitOff && mHbmOn) {
+            } else if (mStage == Stage::WaitOff && mHbmOn && !mDisableInFlight) {
                 mStage = Stage::Active;
                 mSynced = false;
                 postMask(true, ++mMaskReqSeq);
@@ -159,6 +160,10 @@ private slots:
                 }
             } else if (mStage == Stage::WaitOff) {
                 disableHbm = true;
+                mDisableInFlight = true;
+            }
+            if (enableHbm || disableHbm) {
+                ++mActiveRenderSlots;
             }
         }
 
@@ -173,6 +178,7 @@ private slots:
                 } else {
                     mStage = Stage::Active;
                 }
+                --mActiveRenderSlots;
             }
             mCv.notify_all();
         } else if (disableHbm) {
@@ -182,12 +188,14 @@ private slots:
             writeSysfs(kDimlayerPath, "0");
             {
                 std::lock_guard<std::mutex> lock(mMutex);
+                mDisableInFlight = false;
                 mHbmOn = false;
                 mSynced = false;
                 if (mStage == Stage::WaitOff) {
                     mStage = Stage::WaitSwap;
                     mStageSince = std::chrono::steady_clock::now();
                 }
+                --mActiveRenderSlots;
             }
             mCv.notify_all();
         }
@@ -391,6 +399,8 @@ private:
     bool mExit = false;
     bool mTargetPressed = false;
     bool mHbmOn = false;
+    bool mDisableInFlight = false;
+    int mActiveRenderSlots = 0;
     bool mSynced = false;
     bool mDelayDisarm = false;
     bool mGuiMaskActive = false;
@@ -401,7 +411,7 @@ private:
     uint64_t mStageSeq = 0;
     uint64_t mMaskReqSeq = 0;
     Stage mStage = Stage::Idle;
-    std::chrono::steady_clock::time_point mStageSince;
+    std::chrono::steady_clock::time_point mStageSince{};
     std::thread mWorker;
 };
 

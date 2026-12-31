@@ -12,11 +12,13 @@ REVERT=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --group)
-            GROUP="${2:-}"
+            [[ $# -ge 2 ]] || { echo "ERROR: --group requires a value." >&2; exit 1; }
+            GROUP="$2"
             shift 2
             ;;
         --only)
-            ONLY="${2:-}"
+            [[ $# -ge 2 ]] || { echo "ERROR: --only requires a value." >&2; exit 1; }
+            ONLY="$2"
             shift 2
             ;;
         --revert)
@@ -56,7 +58,7 @@ fi
 if [[ -n "$ONLY" ]]; then
     filtered=()
     for p in "${patches[@]}"; do
-        [[ "$(basename "$p")" == "$ONLY" || "$(basename "$p")" == *"$ONLY"* ]] && filtered+=("$p")
+        [[ "$(basename "$p")" == *"$ONLY"* ]] && filtered+=("$p")
     done
     patches=("${filtered[@]}")
 fi

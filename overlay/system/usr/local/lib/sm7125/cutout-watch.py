@@ -62,11 +62,18 @@ _sd_lib = None
 _sd_bus = None
 _sd_slot = None
 _sd_cb_ref = None
+_stop_r, _stop_w = os.pipe()
+os.set_blocking(_stop_r, False)
+os.set_blocking(_stop_w, False)
 
 
 def _handle_stop(_signum, _frame):
     global _running
     _running = False
+    try:
+        os.write(_stop_w, b"\x01")
+    except OSError:
+        pass
 
 
 def _on_dbus_msg(msg, _userdata, _ret_err):
@@ -97,8 +104,6 @@ def _init_sdbus():
         lib.sd_bus_add_object.restype = ctypes.c_int
         lib.sd_bus_message_is_method_call.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
         lib.sd_bus_message_is_method_call.restype = ctypes.c_int
-        lib.sd_bus_reply_method_return_s = lib.sd_bus_reply_method_return
-        # Load distinct function pointers via dlsym-safe lookup? Use CFUNCTYPE casts via raw address.
         reply_addr = ctypes.cast(lib.sd_bus_reply_method_return, ctypes.c_void_p).value
         lib.sd_bus_reply_method_return_s = ctypes.CFUNCTYPE(
             ctypes.c_int, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p
@@ -164,8 +169,14 @@ def _close_sdbus():
 def _drain_sdbus():
     if _sd_lib is None or _sd_bus is None:
         return
-    while _sd_lib.sd_bus_process(_sd_bus, None) > 0:
-        pass
+    while True:
+        rc = _sd_lib.sd_bus_process(_sd_bus, None)
+        if rc < 0:
+            print(f"sm7125-cutout-watch: sd_bus_process error: {rc}; closing bus", file=sys.stderr, flush=True)
+            _close_sdbus()
+            return
+        if rc == 0:
+            break
     _sd_lib.sd_bus_flush(_sd_bus)
 
 
@@ -227,15 +238,28 @@ def _sleep_servicing_dbus(seconds: float) -> None:
         rem = deadline - time.monotonic()
         if rem <= 0:
             return
+        poller = select.poll()
+        poller.register(_stop_r, select.POLLIN)
+        bus_fd = -1
         if _sd_lib is not None and _sd_bus is not None:
             _drain_sdbus()
-            poller = select.poll()
-            bus_fd = _sd_lib.sd_bus_get_fd(_sd_bus)
-            poller.register(bus_fd, _sd_lib.sd_bus_get_events(_sd_bus))
-            poller.poll(int(rem * 1000))
-            _drain_sdbus()
-        else:
-            time.sleep(min(rem, 0.25))
+            if _sd_lib is not None and _sd_bus is not None:
+                bus_fd = _sd_lib.sd_bus_get_fd(_sd_bus)
+                ev_mask = _sd_lib.sd_bus_get_events(_sd_bus)
+                if bus_fd >= 0 and ev_mask >= 0:
+                    poller.register(bus_fd, ev_mask | select.POLLHUP | select.POLLERR)
+                else:
+                    _close_sdbus()
+                    bus_fd = -1
+        events = poller.poll(int(rem * 1000))
+        for fd, ev in events:
+            if fd == _stop_r:
+                return
+            if fd == bus_fd:
+                if ev & (select.POLLHUP | select.POLLERR):
+                    _close_sdbus()
+                else:
+                    _drain_sdbus()
 
 
 def main() -> int:
@@ -268,24 +292,41 @@ def main() -> int:
                 while _running:
                     _drain_sdbus()
                     poller = select.poll()
+                    poller.register(_stop_r, select.POLLIN)
                     poller.register(log_fd, select.POLLIN | select.POLLHUP | select.POLLERR)
                     bus_fd = -1
                     if _sd_lib is not None and _sd_bus is not None:
                         bus_fd = _sd_lib.sd_bus_get_fd(_sd_bus)
-                        poller.register(bus_fd, _sd_lib.sd_bus_get_events(_sd_bus))
+                        ev_mask = _sd_lib.sd_bus_get_events(_sd_bus)
+                        if bus_fd >= 0 and ev_mask >= 0:
+                            poller.register(bus_fd, ev_mask | select.POLLHUP | select.POLLERR)
+                        else:
+                            _close_sdbus()
+                            bus_fd = -1
 
                     events = poller.poll(-1)
                     log_closed = False
                     for fd, ev in events:
+                        if fd == _stop_r:
+                            break
                         if fd == bus_fd:
-                            _drain_sdbus()
+                            if ev & (select.POLLHUP | select.POLLERR):
+                                _close_sdbus()
+                            else:
+                                _drain_sdbus()
                         elif fd == log_fd:
                             if ev & select.POLLIN:
-                                chunk = os.read(log_fd, 4096)
+                                try:
+                                    chunk = os.read(log_fd, 4096)
+                                except BlockingIOError:
+                                    continue
                                 if not chunk:
                                     log_closed = True
                                 else:
                                     buf += chunk
+                                    if len(buf) > 65536 and b"\n" not in buf:
+                                        buf = b""
+                                        continue
                                     while b"\n" in buf:
                                         raw_line, buf = buf.split(b"\n", 1)
                                         line = raw_line.decode("utf-8", errors="replace")

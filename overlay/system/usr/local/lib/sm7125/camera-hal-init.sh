@@ -16,9 +16,9 @@ if /usr/bin/lxc-info -n android -s 2>/dev/null | grep -q RUNNING; then
         sleep 1
     done
     logger -t sm7125-camera "Updated camera perms and reloaded sensor/camera HALs"
-fi
 
-sleep 3
-systemctl restart sensorfwd 2>/dev/null || true
-sleep 3
-systemctl restart repowerd 2>/dev/null || true
+    sleep 3
+    systemctl restart sensorfwd 2>/dev/null || true
+    sleep 3
+    systemctl restart repowerd 2>/dev/null || true
+fi

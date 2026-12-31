@@ -37,7 +37,7 @@ done
 MIN_KB=__MIN_KB__
 for cand in /tmp /data/local/tmp /cache /sdcard; do
     mkdir -p "$cand" 2>/dev/null || continue
-    AVAIL_KB=$(df -k "$cand" 2>/dev/null | awk 'NR==2 {print $4}')
+    AVAIL_KB=$(df -Pk "$cand" 2>/dev/null | awk 'NR==2 {print $4}')
     case "$AVAIL_KB" in
         ''|*[!0-9]*) continue ;;
     esac

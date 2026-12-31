@@ -17,10 +17,12 @@ MODE="all"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -d|--device)
+            [[ $# -ge 2 ]] || { echo "ERROR: $1 requires a device codename." >&2; exit 1; }
             TARGET_CODENAME="$2"
             shift 2
             ;;
         --variant)
+            [[ $# -ge 2 ]] || { echo "ERROR: $1 requires a variant (user|userdebug|eng)." >&2; exit 1; }
             export BUILD_VARIANT="$2"
             shift 2
             ;;
@@ -35,6 +37,14 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+case "$BUILD_VARIANT" in
+    user|userdebug|eng) ;;
+    *)
+        echo "ERROR: Invalid BUILD_VARIANT '$BUILD_VARIANT' (expected user, userdebug, or eng)." >&2
+        exit 1
+        ;;
+esac
 
 DEVICEINFO="$SCRIPT_DIR/deviceinfo-${TARGET_CODENAME}"
 if [[ ! -f "$DEVICEINFO" ]]; then
@@ -152,6 +162,7 @@ build_rootfs() {
         command -v "$tool" >/dev/null 2>&1 || { echo "ERROR: Missing required host tool '$tool'." >&2; exit 1; }
     done
     resolve_latest_ut_release
+    _UT_RELEASE_RESOLVED=1
     download_cached "$ROOTFS_URL" "$tarball" "Ubuntu Touch ${UT_RELEASE} rootfs"
 
     echo ">>> Building Ubuntu Touch sparse system.img (${size_mb}M)"
@@ -243,7 +254,12 @@ build_rootfs() {
     cleanup_rootfs_mounts
     trap - EXIT
 
-    e2fsck -fy "$raw_img" >/dev/null 2>&1 || true
+    local rc=0
+    e2fsck -fy "$raw_img" >/dev/null 2>&1 || rc=$?
+    if (( rc > 1 )); then
+        echo "ERROR: e2fsck failed on $raw_img (exit $rc)" >&2
+        exit 1
+    fi
     img2simg "$raw_img" "$sparse_img"
     rm -f "$raw_img"
 }
@@ -253,7 +269,10 @@ package_zips() {
     local stage="$OUT_STAGE/.pkg_stage"
     local stamp rel os_name size_mb size_bytes fb_zip rec_zip
     stamp="$(date +%Y%m%d)"
-    resolve_latest_ut_release
+    if [[ "${_UT_RELEASE_RESOLVED:-0}" != "1" ]]; then
+        resolve_latest_ut_release
+        _UT_RELEASE_RESOLVED=1
+    fi
     rel="${UT_RELEASE:-24.04-2.x}"
     os_name="Ubuntu Touch ${rel} (Halium ${deviceinfo_halium_version:-11}.0)"
     size_mb="${deviceinfo_system_partition_size%M}"

@@ -75,8 +75,13 @@ apply_patches() {
 }
 
 cleanup_rootfs_mounts() {
-    if [[ -n "$_OV_MERGED" ]] && mountpoint -q "$_OV_MERGED" 2>/dev/null; then
-        sudo umount "$_OV_MERGED" || true
+    if [[ -n "$_OV_MERGED" ]]; then
+        for sub in dev/pts dev sys proc; do
+            mountpoint -q "$_OV_MERGED/$sub" 2>/dev/null && sudo umount "$_OV_MERGED/$sub" || true
+        done
+        if mountpoint -q "$_OV_MERGED" 2>/dev/null; then
+            sudo umount "$_OV_MERGED" || true
+        fi
     fi
     if [[ -n "$_OV_ROOT" ]]; then
         sudo rm -rf "$_OV_ROOT" || true
@@ -134,6 +139,11 @@ build_qml_plugin() {
                 echo "ERROR: Failed to mount scratch overlayfs for Sm7125.Udfps build; install Docker or enable overlayfs." >&2
                 exit 1
             fi
+            sudo mkdir -p "$_OV_MERGED/proc" "$_OV_MERGED/sys" "$_OV_MERGED/dev" "$_OV_MERGED/dev/pts"
+            sudo mount --bind /proc "$_OV_MERGED/proc"
+            sudo mount --bind /sys "$_OV_MERGED/sys"
+            sudo mount --bind /dev "$_OV_MERGED/dev"
+            sudo mount --bind /dev/pts "$_OV_MERGED/dev/pts"
             if [[ -n "$qemu_bin" ]]; then
                 sudo cp -f "$qemu_bin" "$_OV_MERGED/usr/bin/qemu-aarch64-static"
             fi
@@ -148,6 +158,9 @@ build_qml_plugin() {
             '
             sudo cp -f "$_OV_MERGED/tmp/sm7125udfps-build/libsm7125udfps.so" "$out_so"
             sudo chown "$(id -u):$(id -g)" "$out_so"
+            for sub in dev/pts dev sys proc; do
+                mountpoint -q "$_OV_MERGED/$sub" 2>/dev/null && sudo umount "$_OV_MERGED/$sub" || true
+            done
             sudo umount "$_OV_MERGED"
             sudo rm -rf "$_OV_ROOT"
             _OV_MERGED=""
