@@ -25,13 +25,13 @@ rmx3081:
     FlashlightSimpleDisableValue: 0
     CollapsedPanelHeight: 120
     DisplayCutoutsCollapsed:
-        - 0 0 144 120
+        - 0 0 154 120
         - 1036 0 44 120
     DisplayCutoutsCollapsedLight:
-        - 0 0 144 120
+        - 0 0 154 120
         - 1036 0 44 120
     DisplayCutoutsExpanded:
-        - 0 0 144 150
+        - 0 0 154 150
         - 1036 0 44 150
     HBMSysfsPath: /run/sm7125-udfps/hbm_state
     udfpLocationX: 540
