@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Patch camera.ubports QML for SM7125 top panel clearance, shutter feedback, EXIF, and undefined orientation."""
+"""Patch camera.ubports QML for SM7125 shutter feedback, EXIF, and undefined orientation."""
 
 import os
 import sys
@@ -13,10 +13,6 @@ FEEDBACK_REL = "usr/share/click/preinstalled/camera.ubports/4.2.1/qml/Viewfinder
 OVERLAY_REL = "usr/share/click/preinstalled/camera.ubports/4.2.1/qml/Viewfinder/ViewFinderOverlay.qml"
 
 APP_REPLACEMENTS = [
-    (
-        "    flags: Qt.Window | 0x00800000\n",
-        "    flags: Qt.Window // sm7125-camera-flags: keep top panel visible below cutout\n",
-    ),
     (
         "    readonly property int sensorOrientationAngle: angleToSensorOrientation[sensorOrientation]\n",
         "    readonly property int sensorOrientationAngle: angleToSensorOrientation[sensorOrientation] !== undefined ? angleToSensorOrientation[sensorOrientation] : 0\n",
@@ -44,7 +40,7 @@ OVERLAY_REPLACEMENTS = [
 
 def main() -> int:
     root = sys.argv[1] if len(sys.argv) > 1 else "/"
-    patch_file(os.path.join(root, APP_REL), LABEL, "sm7125-camera-flags", APP_REPLACEMENTS)
+    patch_file(os.path.join(root, APP_REL), LABEL, "angleToSensorOrientation[sensorOrientation] !== undefined", APP_REPLACEMENTS)
     patch_file(os.path.join(root, FEEDBACK_REL), LABEL, "sm7125-shoot-feedback", FEEDBACK_REPLACEMENTS)
     patch_file(os.path.join(root, OVERLAY_REL), LABEL, "sm7125-exif", OVERLAY_REPLACEMENTS)
     return 0

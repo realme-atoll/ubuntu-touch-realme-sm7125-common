@@ -1,0 +1,13 @@
+[Unit]
+Description=SM7125 Front Camera Cutout Protection Watcher
+After=dbus.service lxc-android-config.service lxc@android.service
+Wants=dbus.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/sm7125/cutout-watch.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
