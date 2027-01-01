@@ -54,7 +54,8 @@ repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
 ./ubuntu-touch-realme-sm7125-common/build.sh -d "$DEVICE" --variant userdebug
 ```
 
-- `build.sh` checks `.ut-cache/` against upstream `Last-Modified` headers (`curl -z`) so dirty rebuilds pick up newer Ubuntu Touch rootfs / Halium initrd builds automatically. Set `UT_OFFLINE=1` to skip remote checks.
+- `build.sh` checks `.ut-cache/` against upstream `Last-Modified` headers (`curl -z`). A failed refresh keeps the cached rootfs or initrd. Each Ubuntu Touch release has its own rootfs cache. Set `UT_OFFLINE=1` to require cached downloads and, on RMX2170 and RMX3081, a cached fingerprint plugin.
+- The fingerprint plugin builds in a disposable arm64 container or rootfs overlay. Its build dependencies come from signed Ubuntu 24.04 Ports archives. The build leaves the phone's UBports software sources unchanged.
 - Re-running `build.sh` on an already-patched tree skips `hybris-patches` cleanly and re-verifies `patches/0001`–`0004` idempotently.
 
 ### Stages and flash packages

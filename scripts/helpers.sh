@@ -61,7 +61,6 @@ resolve_latest_ut_release() {
         if [[ "$new_rel" != "$UT_RELEASE" ]]; then
             echo ">>> Upgrading Ubuntu Touch branch: ${UT_RELEASE} -> ${new_rel}"
             OTA_CHANNEL="${new_rel}/${OTA_CHANNEL#*/}"
-            rm -f "$CACHE_DIR/ubuntu-touch-android9plus-rootfs-arm64.tar.gz"
         else
             echo ">>> Latest Ubuntu Touch ${series} branch: ${new_rel}"
         fi
@@ -82,7 +81,7 @@ download_cached() {
         fi
         echo ">>> Checking for newer ${label}..."
         rm -f "$tmp"
-        if curl -fL -z "$dest" -o "$tmp" "$url"; then
+        if curl -fL --retry 2 --connect-timeout 20 -z "$dest" -o "$tmp" "$url"; then
             if [[ -s "$tmp" ]]; then
                 mv -f "$tmp" "$dest"
                 echo ">>> Updated ${label}: $dest"
@@ -96,9 +95,17 @@ download_cached() {
         fi
         return 0
     fi
+    if [[ "${UT_OFFLINE:-0}" == "1" ]]; then
+        echo "ERROR: No cached ${label} at $dest (UT_OFFLINE=1)." >&2
+        return 1
+    fi
     echo ">>> Downloading ${label}: $url"
     rm -f "$tmp"
-    curl -fL -o "$tmp" "$url"
+    if ! curl -fL --retry 2 --connect-timeout 20 -o "$tmp" "$url" || [[ ! -s "$tmp" ]]; then
+        rm -f "$tmp"
+        echo "ERROR: Failed to download ${label}." >&2
+        return 1
+    fi
     mv -f "$tmp" "$dest"
 }
 
@@ -161,20 +168,17 @@ build_qml_plugin() {
     out_so="$cache_dir/libsm7125udfps.so"
 
     if [[ ! -s "$out_so" ]]; then
+        if [[ "${UT_OFFLINE:-0}" == "1" ]]; then
+            echo "ERROR: Missing cached Sm7125.Udfps plugin at $out_so (UT_OFFLINE=1)." >&2
+            exit 1
+        fi
         echo ">>> Building Sm7125.Udfps QML plugin from source (Ubuntu ${ubuntu_ver} arm64)..."
         mkdir -p "$cache_dir"
         if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
             docker run --rm --platform linux/arm64 \
                 -v "$qml_src:/src:ro" \
                 -v "$cache_dir:/out" \
-                "ubuntu:${ubuntu_ver}" sh -euc '
-                    export DEBIAN_FRONTEND=noninteractive
-                    apt-get update -qq
-                    apt-get install -y -qq --no-install-recommends g++ make libqt5quick5-gles libqt5quickparticles5-gles qtbase5-gles-dev qtdeclarative5-dev qt5-qmake >/dev/null
-                    mkdir -p /tmp/b && cp /src/sm7125udfps.pro /src/sm7125udfps_plugin.cpp /tmp/b/
-                    cd /tmp/b && qmake sm7125udfps.pro && make -j"$(nproc)"
-                    cp -f /tmp/b/libsm7125udfps.so /out/libsm7125udfps.so
-                '
+                "ubuntu:${ubuntu_ver}" sh /src/build.sh /out
         else
             local host_arch qemu_bin=""
             host_arch="$(uname -m)"
@@ -205,15 +209,14 @@ build_qml_plugin() {
             fi
             sudo rm -f "$_OV_MERGED/etc/resolv.conf"
             sudo cp -f /etc/resolv.conf "$_OV_MERGED/etc/resolv.conf"
-            sudo mkdir -p "$_OV_MERGED/tmp/sm7125udfps-build"
-            sudo cp -f "$qml_src/sm7125udfps.pro" "$qml_src/sm7125udfps_plugin.cpp" "$_OV_MERGED/tmp/sm7125udfps-build/"
-            sudo chroot "$_OV_MERGED" env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive sh -euc '
-                apt-get update -qq
-                apt-get install -y -qq --no-install-recommends g++ make libqt5quick5-gles libqt5quickparticles5-gles qtbase5-gles-dev qtdeclarative5-dev qt5-qmake >/dev/null
-                cd /tmp/sm7125udfps-build && qmake sm7125udfps.pro && make -j"$(nproc)"
-            '
-            sudo cp -f "$_OV_MERGED/tmp/sm7125udfps-build/libsm7125udfps.so" "$out_so"
-            sudo chown "$(id -u):$(id -g)" "$out_so"
+            local scratch=/tmp/sm7125udfps-build
+            sudo mkdir -p "$_OV_MERGED$scratch"
+            sudo cp "$qml_src"/{build.sh,sm7125udfps.pro,sm7125udfps_plugin.cpp} "$_OV_MERGED$scratch/"
+            sudo chroot "$_OV_MERGED" env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+                sh "$scratch/build.sh" "$scratch"
+            sudo install -o "$(id -u)" -g "$(id -g)" -m 0755 \
+                "$_OV_MERGED$scratch/libsm7125udfps.so" "$out_so.part"
+            mv -f "$out_so.part" "$out_so"
             _cleanup_ov_mounts || {
                 echo "ERROR: Failed to cleanly unmount scratch overlayfs $_OV_MERGED" >&2
                 exit 1

@@ -155,7 +155,7 @@ build_halium_boot() {
 }
 
 build_rootfs() {
-    local tarball="$CACHE_DIR/ubuntu-touch-android9plus-rootfs-arm64.tar.gz"
+    local tarball
     local raw_img="$OUT_STAGE/ubuntu-raw.img"
     local sparse_img="$OUT_STAGE/system.img"
     local mnt="$OUT_STAGE/.rootfs-mnt"
@@ -172,7 +172,7 @@ build_rootfs() {
     for ov in "${overlays[@]}"; do
         [[ -d "$SCRIPT_DIR/device-overlays/$ov/overlay/system" ]] || { echo "ERROR: Missing overlay '$ov'." >&2; exit 1; }
         if [[ "$ov" == udfps ]]; then
-            for file in sm7125udfps.pro sm7125udfps_plugin.cpp qmldir; do
+            for file in build.sh sm7125udfps.pro sm7125udfps_plugin.cpp qmldir; do
                 require_file "$qml_src/$file" "Check the UDFPS plugin sources."
             done
         fi
@@ -182,6 +182,11 @@ build_rootfs() {
         command -v "$tool" >/dev/null 2>&1 || { echo "ERROR: Missing required host tool '$tool'." >&2; exit 1; }
     done
     resolve_latest_ut_release
+    # Preserve the existing 24.04-2.x cache when a newer CI branch appears.
+    tarball="$CACHE_DIR/ubuntu-touch-android9plus-rootfs-arm64.tar.gz"
+    if [[ "$UT_RELEASE" != 24.04-2.x ]]; then
+        tarball="$CACHE_DIR/ubuntu-touch-android9plus-rootfs-arm64-${UT_RELEASE}.tar.gz"
+    fi
     download_cached "$ROOTFS_URL" "$tarball" "Ubuntu Touch ${UT_RELEASE} rootfs"
 
     echo ">>> Building Ubuntu Touch sparse system.img (${size_mb}M)"
