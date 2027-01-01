@@ -6,41 +6,64 @@
 - **Realme 8 Pro** (`RMX3081`) — `deviceinfo-RMX3081` (DTS `20711`, overlays: `RMX3081 udfps`)
 
 ## Repository Layout
-Mirrors the Sailfish `droid-config-realme-sm7125-common` structure for clean multi-device layering:
+This port uses the [UBports multi-device configuration](https://gitlab.com/ubports/porting/community-ports/halium-generic-adaptation-build-tools/-/blob/main/deviceinfo.sample), [mount-based overlays](https://docs.ubports.com/en/latest/porting/configure_test_fix/Overlay.html) and [DeviceInfo YAML](https://docs.ubports.com/en/latest/porting/configure_test_fix/device_info/index.html). The build differs from the [standard kernel workflow](https://docs.ubports.com/en/latest/porting/build_and_boot/index.html). It compiles the Android 11 HAL, vendor, ODM and DTBO locally and packages the Ubuntu root filesystem and boot image for these A-only devices.
+
+Use `build.sh -d <codename>` to select one model. The builder merges the shared `overlay/system/` followed by the selected layers in `deviceinfo_overlays` order into `/opt/halium-overlay/`. Directory merge markers are named `.halium-overlay-dir`. Only the selected model's YAML and geometry are installed. The lower-case YAML name and top-level key follow the device ID used by libdeviceinfo.
 
 - `deviceinfo-<codename>` — per-device UBports/Halium 11.0 config (declares `deviceinfo_overlays`)
 - `overlay/system/` — shared Ubuntu Touch rootfs overlay (`overlaystore`), with `etc/gbinder.d/sm7125.conf` (`ApiLevel = 30`), `etc/profile.d/90-sm7125-qml.sh` (`QML_XHR_ALLOW_FILE_READ=1`), `etc/systemd/user/cameraservice-trust-stored.service.d/`, and boot/daemon helpers split under `usr/local/lib/sm7125/` (`display-init.sh`, `modem-wlan-init.sh`, `camera-hal-init.sh`, `camera-trust-stored.sh`, `audio-apparmor-init.sh`) orchestrated by `usr/local/sbin/sm7125-subsys.sh`
-- `device-overlays/<codename>/overlay/` — per-device `deviceinfo` YAML (cutout + HBM config)
-- `device-overlays/udfps/` — optical UDFPS feature overlay (applied only on `RMX2170` / `RMX3081`):
-  - `qml-plugin/` — `Sm7125.Udfps` (`sm7125udfps_plugin.cpp`, `sm7125udfps.pro`, `qmldir`; compiled from source during `build.sh`)
-  - `overlay/` — `UdfpsOverlay.qml`, `udfps_icon_pressed.png`, `tmpfiles.d/sm7125-udfps.conf`, and temporary `repowerd` / `libbiometry.so.2.0.0` overrides
-- `patchers/` — atomic, idempotent QML patchers run by `build.sh` instead of duplicating full stock files:
+- `device-overlays/<codename>/overlay/system/` — per-device `etc/deviceinfo/devices/<codename>.yaml` and `CutoutGeometry.js`
+- `device-overlays/udfps/` — optical UDFPS feature overlay (applied only on `RMX2170` / `RMX3081`)
+  - `qml-plugin/` — `Sm7125.Udfps` (`sm7125udfps_plugin.cpp`, `sm7125udfps.pro`, `qmldir`, compiled from source during `build.sh`)
+  - `overlay/system/` — `UdfpsOverlay.qml`, `udfps_icon_pressed.png`, `tmpfiles.d/sm7125-udfps.conf`, and temporary `repowerd` / `libbiometry.so.2.0.0` overrides
+- `patchers/` — atomic, idempotent QML patchers run by `build.sh` instead of duplicating full stock files
   - `qmlpatch.py` — shared atomic patch helper
   - `sm7125-patch-greeter.py` — `Greeter.qml` / `GreeterView.qml` wake timing & passcode-page gating
   - `sm7125-patch-panel.py` — `PanelItemRow.qml` expanded panel cutout clearance
   - `sm7125-patch-cutout.py` — inject system-wide `CutoutOverlay` into `Shell.qml`
   - `sm7125-patch-shell.py` — keep `UdfpsOverlay` mounted during HBM teardown in `Shell.qml`
-  - `sm7125-patch-camera.py` — `camera-app.qml` flags + undefined orientation guard, `ShootFeedback.qml`, default EXIF
+  - `sm7125-patch-camera.py` — camera orientation and resolution guards, shutter feedback, EXIF and export dialog layout
   - `sm7125-patch-storage.py` — include `f2fs` `/userdata` in Settings `Total storage`
 - `patches/` — Halium 11.0 source patches (`0001`–`0004`) and `apply-patches.sh`
 - `ramdisk-overlay/` — Halium initrd overlay appended during `halium-boot.img` packing
 - `bootanimation/bootanimation.zip` — placeholder bootanimation passed via `TARGET_BOOTANIMATION`
 - `templates/` — `update-binary.sh.tmpl`, `FLASH_INSTRUCTIONS_RECOVERY.txt.tmpl`, `FLASH_INSTRUCTIONS_FASTBOOT.txt.tmpl`
-- `build.sh` — standalone builder (`./ubuntu-touch-realme-sm7125-common/build.sh [-d <codename>] [--variant <user|userdebug|eng>] [--hal-only | --boot-only | --rootfs-only | --package-only]`)
+- `build.sh` — device build entry point (`./ubuntu-touch-realme-sm7125-common/build.sh [-d <codename>] [--variant <user|userdebug|eng>] [--hal-only | --boot-only | --rootfs-only | --package-only]`)
 
-## Standalone Build From Scratch (no `gcp_script` required)
-Host prerequisites: standard Halium 11.0 / LineageOS 18.1 build deps plus `repo`, `git`, `curl`, `cpio`, `gzip`, `truncate`, `e2fsprogs` (`mkfs.ext4`, `dumpe2fs`, `tune2fs`, `e2fsck`), `img2simg`, `python3`, `zip`, `sha256sum`, `sudo` (loop-mount + patchers), and either `docker` (recommended) or `qemu-user-static` on x86_64 hosts to compile `Sm7125.Udfps` from source.
+## Device behavior
+
+- **Wi-Fi** uses a NetworkManager default for `wlan0`. With the [disconnect trigger](https://networkmanager.dev/docs/api/latest/settings-802-11-wireless.html) armed, cfg80211 can suspend without deliberately leaving the network. Stock Wi-Fi power saving stays enabled. Check `iw phy phy0 wowlan show` and compare `/sys/class/net/wlan0/carrier_changes` and `/sys/power/suspend_stats/` before and after unplugged sleep. A profile that explicitly sets Wake-on-WLAN overrides this default.
+- **Camera cutouts** use [DeviceInfo rectangles](https://docs.ubports.com/en/latest/porting/configure_test_fix/device_info/DisplayCutouts.html) to reserve panel space. The port's `CutoutGeometry.js` supplies the idle and active camera shapes for `CutoutOverlay.qml`. Check both orientations and the front camera when changing either configuration.
+- **Optical fingerprint** uses a separate corner mask. The plugin hides it with the pressed image, waits for the clean frame to be queued, then releases HBM. Test rapid retries, cancellation, enrollment and switching to the passcode page on both AMOLED models.
+- **Thermals** rely on the kernel and Android vendor thermal service. Identify thermal zones by `type`, since their numbers can vary by model and boot.
+
+## Build from a clean Linux checkout
+The host needs standard Halium 11.0 / LineageOS 18.1 build deps plus `repo`, `git`, `curl`, `cpio`, `gzip`, `truncate`, `e2fsprogs` (`mkfs.ext4`, `dumpe2fs`, `tune2fs`, `e2fsck`), `img2simg`, `python3`, `zip`, `sha256sum`, `sudo` (loop-mount + patchers), and either `docker` (recommended) or `qemu-user-static` on x86_64 hosts to compile `Sm7125.Udfps` from source.
 
 ```bash
 mkdir -p halium && cd halium
 repo init -u https://github.com/Halium/android.git -b halium-11.0 --git-lfs
-git clone -b halium/11.0 https://github.com/realme-atoll/<CODENAME>-manifest.git .repo/local_manifests
+DEVICE=RMX2170  # or RMX2061 or RMX3081
+git clone -b halium/11.0 "https://github.com/realme-atoll/${DEVICE}-manifest.git" .repo/local_manifests
 repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
-./ubuntu-touch-realme-sm7125-common/build.sh -d <CODENAME> --variant userdebug
+./ubuntu-touch-realme-sm7125-common/build.sh -d "$DEVICE" --variant userdebug
 ```
 
 - `build.sh` checks `.ut-cache/` against upstream `Last-Modified` headers (`curl -z`) so dirty rebuilds pick up newer Ubuntu Touch rootfs / Halium initrd builds automatically. Set `UT_OFFLINE=1` to skip remote checks.
 - Re-running `build.sh` on an already-patched tree skips `hybris-patches` cleanly and re-verifies `patches/0001`–`0004` idempotently.
+
+### Stages and flash packages
+
+Each manifest selects the matching Android device, shared device, vendor and kernel repositories on `halium/11.0`. The platform manifest uses `halium-11.0` and this adaptation uses `main`. Keep one matching manifest and target per checkout.
+
+Run the stages in order when building separately.
+
+1. `--hal-only` builds the Android images and stages `android-system.img`, `vendor.img` and `odm.img`.
+2. `--boot-only` packs the kernel, product DTB and Halium initrd.
+3. `--rootfs-only` embeds the Android system image, applies the overlays and patchers, then converts the checked Ubuntu filesystem into sparse `system.img`.
+4. `--package-only` takes the staged images and the target's `out/target/product/<codename>/dtbo.img`. It writes recovery and fastboot ZIPs to `out/ubuntu-touch-<codename>/`.
+
+Use the instructions inside the matching ZIP. Recovery needs sufficient free space on mounted, writable `/data` for the decoded payloads. The instructions give the required amount for that build. Both methods replace `system`, `vendor`, `odm`, `product` and `system_ext` in `super`. The last two receive empty 16 MiB ext4 filesystems. `dtbo` and `boot` are separate physical partitions. Back up first. A write failure after resizing can require another flash.
 
 ## Included Source Patches (`patches/`)
 | Patch | Target | Purpose |
@@ -50,9 +73,9 @@ repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
 | `0003-frameworks-av-allow-codec2-without-omx.patch` | `frameworks/av` | Allow Codec2 encoder enumeration on Codec2-only devices |
 | `0004-frameworks-av-disable-slow-jpeg-mode.patch` | `frameworks/av` | Keep JPEG stream attached during flash precapture on IMX682 |
 
-## Temporary Upstream Overrides (`device-overlays/udfps/overlay/`)
+## Temporary Upstream Overrides (`device-overlays/udfps/overlay/system/`)
 | Overlaid File | Reason |
 | :--- | :--- |
-| `usr/sbin/repowerd` | Emits `HighBrightnessModeChange` even when state already matches; points at `/run/sm7125-udfps/hbm_state` so opening lockscreen/enroll never flickers panel brightness |
+| `usr/sbin/repowerd` | Emits `HighBrightnessModeChange` even when state already matches. Uses `/run/sm7125-udfps/hbm_state` so opening lockscreen/enroll never flickers panel brightness |
 | `usr/lib/aarch64-linux-gnu/libbiometry.so.2.0.0` | Drives `repowerd` HBM signaling during UDFPS enroll/verify/identify/cancel lifecycle |
 | `usr/share/lomiri/Components/UdfpsOverlay.qml` | Fixes `quint8` sensor coordinate overflow, hides on spread/drawer/passcode keypad, and delegates hardware HBM sysfs strictly to `Sm7125.Udfps` |
