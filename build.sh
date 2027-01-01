@@ -91,6 +91,7 @@ build_hal() {
     for img in vendor.img odm.img system.img dtb.img dtbo.img; do
         require_file "$prod_out/$img" "Check the Halium build outputs."
     done
+    verify_kernel_config "$prod_out/obj/KERNEL_OBJ/.config"
     cp -f "$prod_out/vendor.img" "$prod_out/odm.img" "$OUT_STAGE/"
     cp -f "$prod_out/system.img" "$OUT_STAGE/android-system.img"
     printf 'os_type=ubuntu\ndevice=%s\nvariant=%s\n' "$deviceinfo_codename" "$BUILD_VARIANT" > "$hal_marker"

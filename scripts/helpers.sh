@@ -13,6 +13,25 @@ require_file() {
     }
 }
 
+# Android builds from BoardConfig. Check the result against the UBports fragments.
+verify_kernel_config() {
+    local built="$1" fragment setting
+    local -a configs
+    read -r -a configs <<< "$deviceinfo_kernel_defconfig"
+    require_file "$built" "Check the Halium kernel build."
+    for fragment in "${configs[@]:1}"; do
+        fragment="$TREE_ROOT/kernel/realme/sm7125/arch/arm64/configs/$fragment"
+        require_file "$fragment" "Sync the Halium 11 kernel source."
+        while IFS= read -r setting || [[ -n "$setting" ]]; do
+            [[ "$setting" == CONFIG_*=* || "$setting" == "# CONFIG_"*" is not set" ]] || continue
+            grep -Fxq -- "$setting" "$built" || {
+                echo "ERROR: $built does not satisfy $setting from $fragment" >&2
+                return 1
+            }
+        done < "$fragment"
+    done
+}
+
 format_ext4() {
     local image="$1" label="$2" mkfs_bin info
     mkfs_bin="$(command -v mkfs.ext4 || command -v mke2fs)" || {
