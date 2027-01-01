@@ -49,9 +49,9 @@ int readSysfsInt(const char *path) {
 //   ON:  worker writes dimlayer_hbm=1, notify_fppress=1 (INCLUSIVE dim, no
 //        cutout), pushes kernel dim_alpha + maskActive=true, then
 //        afterRendering() writes hbm=1 right before eglSwapBuffers().
-//   OFF: remove the GUI mask immediately, then wait until the synchronized
-//        clean frame has been queued by eglSwapBuffers before dropping HBM.
-//        A rapid re-press is armed only after the old release is complete.
+//   OFF: close the hardware cutout just before swapping the unmasked frame.
+//        Keep full-panel dimming until that frame is queued, then release
+//        the panel and finish the fingerprint commit before arming a retry.
 class UdfpsHbm : public QQuickItem {
     Q_OBJECT
     Q_PROPERTY(bool maskActive READ maskActive NOTIFY maskActiveChanged)
@@ -132,31 +132,34 @@ private slots:
         if (mExit || mGuiCommittedSeq != mMaskReqSeq) {
             return;
         }
-        if (mStage == Stage::WaitOn && mGuiCommittedMask) {
-            mSynced = true;
-        } else if (mStage == Stage::WaitOff && !mGuiCommittedMask) {
-            mStage = Stage::WaitSwap;
-        }
+        mSynced = (mStage == Stage::WaitOn && mGuiCommittedMask) ||
+                  (mStage == Stage::WaitOff && !mGuiCommittedMask);
     }
 
     void onAfterRendering() {
+        bool enable;
         uint64_t actionSeq;
         {
             std::lock_guard<std::mutex> lock(mMutex);
-            if (mExit || !mSynced || mStage != Stage::WaitOn ||
-                !mTargetPressed || mSeq != mStageSeq) {
+            enable = mStage == Stage::WaitOn && mTargetPressed && mSeq == mStageSeq;
+            if (mExit || !mSynced || (!enable && mStage != Stage::WaitOff)) {
                 return;
             }
             actionSeq = mSeq;
             mSynced = false;
             ++mActiveRenderSlots;
         }
-        writeSysfs(kHbmPath, "1");
+        // On this driver hbm=0 closes the rectangular exclusion while
+        // dimlayer_hbm=1 keeps the rest of the panel at its current brightness.
+        // Waiting for frameSwapped here exposes a bright square on release.
+        writeSysfs(kHbmPath, enable ? "1" : "0");
         {
             std::lock_guard<std::mutex> lock(mMutex);
             // A release during the sysfs write already requested the clean
             // frame. Never replace that request with a stale enable.
-            if (!mExit && mTargetPressed && mSeq == actionSeq) {
+            if (!enable && mStage == Stage::WaitOff) {
+                mStage = Stage::WaitSwap;
+            } else if (enable && !mExit && mTargetPressed && mSeq == actionSeq) {
                 mStage = Stage::Active;
             }
             --mActiveRenderSlots;
@@ -170,18 +173,11 @@ private slots:
             if (mExit || mStage != Stage::WaitSwap) {
                 return;
             }
-            ++mActiveRenderSlots;
-        }
-        // afterRendering is too early here: the previous buffer can still
-        // contain the four dark corners of the hardware sensor cutout.
-        writeSysfs(kHbmPath, "0");
-        writeSysfs(kDimlayerPath, "0");
-        {
-            std::lock_guard<std::mutex> lock(mMutex);
+            // The worker drops dimlayer_hbm and forces the final DRM commit
+            // with notify_fppress=0, even if Qt has no more frames to draw.
             mStage = Stage::Disarm;
             mDelayDisarm = true;
             mStageSince = std::chrono::steady_clock::now();
-            --mActiveRenderSlots;
         }
         mCv.notify_all();
     }
