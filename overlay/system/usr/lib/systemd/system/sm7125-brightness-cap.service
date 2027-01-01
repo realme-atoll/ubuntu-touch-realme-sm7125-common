@@ -1,0 +1,16 @@
+[Unit]
+Description=SM7125 AMOLED Manual Brightness Cap (2047 manual / 4095 auto HBM)
+After=dbus.service repowerd.service
+Wants=dbus.service
+ConditionPathExists=/sys/kernel/oppo_display/max_brightness
+ConditionPathExists=|/usr/share/repowerd/device-configs/config-rmx2170.xml
+ConditionPathExists=|/usr/share/repowerd/device-configs/config-rmx3081.xml
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/sbin/sm7125-brightness-cap.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
