@@ -16,9 +16,6 @@
 
 import QtQuick 2.4
 import QtQuick.Window 2.2
-import Lomiri.Components 1.3
-import Biometryd 0.0
-import Utils 0.1
 import Sm7125.Udfps 1.0
 
 /* Optical UDFPS overlay for SM7125 (1080x2400 AMOLED).
@@ -27,10 +24,6 @@ import Sm7125.Udfps 1.0
  */
 Item {
     id: udfps
-
-    DeviceConfig {
-        id: deviceConfig
-    }
 
     UdfpsHbm {
         id: udfpsHbm
@@ -112,10 +105,12 @@ Item {
     }
 
     function releaseHbm(allowCooldown) {
-        var wasPressed = hbmPressed;
+        // Moving outside the sensor can be followed by release/cancel.
+        // A duplicate release must not bring the idle ring back early.
+        if (allowCooldown && !hbmPressed) return;
         hbmPressed = false;
         udfpsHbm.setPressed(false);
-        if (allowCooldown && wasPressed && showOverlay) {
+        if (allowCooldown && showOverlay) {
             ringCooldown = true;
             ringCooldownTimer.restart();
         } else {
@@ -127,8 +122,8 @@ Item {
     // Hide immediately on recent apps, launcher drawer, passcode keypad, or while
     // GreeterView fades out after unlock (locked/enabled turn false before biometryd
     // drops hbmEnabled, which would otherwise flash the FOD ring back onto the screen).
-    readonly property bool inSpreadOrDrawer: (shellStage && (shellStage.spreadShown || shellStage.rightEdgeDragProgress > 0)) ||
-                                             (shellLauncher && shellLauncher.drawerShown)
+    readonly property bool inSpreadOrDrawer: !!(shellStage && (shellStage.spreadShown || shellStage.rightEdgeDragProgress > 0)) ||
+                                             !!(shellLauncher && shellLauncher.drawerShown)
     readonly property bool passwordPromptShown: !!(greeterView && greeterView.visible &&
                                                    (greeterView.passwordPromptShown || !greeterView.locked || !greeterView.enabled))
     readonly property bool showOverlay: udfps.visible && udfps.hbmEnabled && !inSpreadOrDrawer && !passwordPromptShown
@@ -187,7 +182,7 @@ Item {
         height: width
         source: Qt.resolvedUrl("udfps_icon_pressed.png")
         smooth: true
-        visible: (udfps.showOverlay && udfps.hbmPressed) || udfpsHbm.maskActive
+        visible: udfpsHbm.maskActive
         x: udfps.sensorLocationX - udfps.sensorRadius
         y: udfps.sensorLocationY - udfps.sensorRadius
     }

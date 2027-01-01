@@ -49,9 +49,9 @@ int readSysfsInt(const char *path) {
 //   ON:  worker writes dimlayer_hbm=1, notify_fppress=1 (INCLUSIVE dim, no
 //        cutout), pushes kernel dim_alpha + maskActive=true, then
 //        afterRendering() writes hbm=1 right before eglSwapBuffers().
-//   OFF: hides maskActive, afterRendering() writes hbm=0 and dimlayer_hbm=0
-//        on the clean frame, then worker waits for frameSwapped() + 30 ms
-//        before notify_fppress=0 so its commit never exposes the old mask.
+//   OFF: remove the GUI mask immediately, then wait until the synchronized
+//        clean frame has been queued by eglSwapBuffers before dropping HBM.
+//        A rapid re-press is armed only after the old release is complete.
 class UdfpsHbm : public QQuickItem {
     Q_OBJECT
     Q_PROPERTY(bool maskActive READ maskActive NOTIFY maskActiveChanged)
@@ -85,6 +85,7 @@ public:
     qreal maskAlpha() const { return mGuiMaskAlpha; }
 
     Q_INVOKABLE void setPressed(bool pressed) {
+        uint64_t hideSeq = 0;
         {
             std::lock_guard<std::mutex> lock(mMutex);
             if (mTargetPressed == pressed) {
@@ -95,18 +96,19 @@ public:
 
             if (!pressed) {
                 if (mStage == Stage::Active || (mStage == Stage::WaitOn && mGuiCommittedMask)) {
-                    beginOffLocked();
+                    hideSeq = beginOffLocked();
                 } else if (mStage == Stage::WaitOn) {
-                    // Cancelled before the mask ever reached the GUI thread.
-                    postMask(false, ++mMaskReqSeq);
+                    // Invalidate the queued show before it reaches the GUI.
+                    ++mMaskReqSeq;
                     mStage = Stage::Disarm;
                     mDelayDisarm = false;
                 }
-            } else if (mStage == Stage::WaitOff && mHbmOn && !mDisableInFlight) {
-                mStage = Stage::Active;
-                mSynced = false;
-                postMask(true, ++mMaskReqSeq);
             }
+        }
+        // Called by QML on the GUI thread. Emit outside the lock, in this
+        // event turn, so the pressed icon and mask disappear together.
+        if (hideSeq) {
+            applyMaskOnGui(false, hideSeq, -1.0);
         }
         mCv.notify_all();
     }
@@ -131,90 +133,57 @@ private slots:
             return;
         }
         if (mStage == Stage::WaitOn && mGuiCommittedMask) {
-            if (mTargetPressed && mSeq == mStageSeq) {
-                mSynced = true;
-            } else {
-                beginOffLocked();
-            }
-        } else if (mStage == Stage::WaitOff && !mGuiCommittedMask) {
             mSynced = true;
+        } else if (mStage == Stage::WaitOff && !mGuiCommittedMask) {
+            mStage = Stage::WaitSwap;
         }
     }
 
     void onAfterRendering() {
-        bool enableHbm = false;
-        bool disableHbm = false;
-        uint64_t actionSeq = 0;
-
+        uint64_t actionSeq;
         {
             std::lock_guard<std::mutex> lock(mMutex);
-            if (mExit || !mSynced) {
+            if (mExit || !mSynced || mStage != Stage::WaitOn ||
+                !mTargetPressed || mSeq != mStageSeq) {
                 return;
             }
-            if (mStage == Stage::WaitOn) {
-                if (mTargetPressed && mSeq == mStageSeq) {
-                    enableHbm = true;
-                    actionSeq = mStageSeq;
-                } else {
-                    beginOffLocked();
-                }
-            } else if (mStage == Stage::WaitOff) {
-                disableHbm = true;
-                mDisableInFlight = true;
-            }
-            if (enableHbm || disableHbm) {
-                ++mActiveRenderSlots;
-            }
+            actionSeq = mSeq;
+            mSynced = false;
+            ++mActiveRenderSlots;
         }
-
-        if (enableHbm) {
-            writeSysfs(kHbmPath, "1");
-            {
-                std::lock_guard<std::mutex> lock(mMutex);
-                mHbmOn = true;
-                mSynced = false;
-                if (mExit || !mTargetPressed || mSeq != actionSeq) {
-                    beginOffLocked();
-                } else {
-                    mStage = Stage::Active;
-                }
-                --mActiveRenderSlots;
+        writeSysfs(kHbmPath, "1");
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            // A release during the sysfs write already requested the clean
+            // frame. Never replace that request with a stale enable.
+            if (!mExit && mTargetPressed && mSeq == actionSeq) {
+                mStage = Stage::Active;
             }
-            mCv.notify_all();
-        } else if (disableHbm) {
-            // hbm=0 returns early while panel->is_hbm_enabled is set; clearing
-            // dimlayer_hbm drops the cutout on this exact eglSwapBuffers().
-            writeSysfs(kHbmPath, "0");
-            writeSysfs(kDimlayerPath, "0");
-            {
-                std::lock_guard<std::mutex> lock(mMutex);
-                mDisableInFlight = false;
-                mHbmOn = false;
-                mSynced = false;
-                if (mStage == Stage::WaitOff) {
-                    mStage = Stage::WaitSwap;
-                    mStageSince = std::chrono::steady_clock::now();
-                }
-                --mActiveRenderSlots;
-            }
-            mCv.notify_all();
+            --mActiveRenderSlots;
         }
+        mCv.notify_all();
     }
 
     void onFrameSwapped() {
-        bool wake = false;
         {
             std::lock_guard<std::mutex> lock(mMutex);
-            if (mStage == Stage::WaitSwap) {
-                mStage = Stage::Disarm;
-                mDelayDisarm = true;
-                mStageSince = std::chrono::steady_clock::now();
-                wake = true;
+            if (mExit || mStage != Stage::WaitSwap) {
+                return;
             }
+            ++mActiveRenderSlots;
         }
-        if (wake) {
-            mCv.notify_all();
+        // afterRendering is too early here: the previous buffer can still
+        // contain the four dark corners of the hardware sensor cutout.
+        writeSysfs(kHbmPath, "0");
+        writeSysfs(kDimlayerPath, "0");
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            mStage = Stage::Disarm;
+            mDelayDisarm = true;
+            mStageSince = std::chrono::steady_clock::now();
+            --mActiveRenderSlots;
         }
+        mCv.notify_all();
     }
 
 private:
@@ -243,12 +212,12 @@ private:
         mWindow.clear();
     }
 
-    void beginOffLocked() {
+    uint64_t beginOffLocked() {
         mStage = Stage::WaitOff;
         mSynced = false;
         mStageSeq = mSeq;
         mStageSince = std::chrono::steady_clock::now();
-        postMask(false, ++mMaskReqSeq);
+        return ++mMaskReqSeq;
     }
 
     void postMask(bool active, uint64_t reqSeq, qreal alpha = -1.0) {
@@ -315,7 +284,7 @@ private:
                         }
                         continue;
                     }
-                    if (isWaitingOnFrame(mStage)) {
+                    if (isWaitingOnFrame(mStage) && !mActiveRenderSlots) {
                         if (mCv.wait_until(lock, mStageSince + std::chrono::milliseconds(kFrameWaitTimeoutMs)) == std::cv_status::timeout) {
                             job = Job::ForceOff;
                             break;
@@ -355,7 +324,6 @@ private:
                     writeSysfs(kDimlayerPath, "0");
                     writeSysfs(kFpPressPath, "0");
                     std::lock_guard<std::mutex> lock(mMutex);
-                    mHbmOn = false;
                     mStage = Stage::Idle;
                 } else {
                     postMask(true, reqSeq, alpha);
@@ -371,7 +339,10 @@ private:
                 uint64_t reqSeq = 0;
                 {
                     std::lock_guard<std::mutex> lock(mMutex);
-                    if (!isWaitingOnFrame(mStage)) {
+                    // The GUI or render thread may have advanced while
+                    // the worker dropped its lock after the timeout.
+                    if (!isWaitingOnFrame(mStage) || mActiveRenderSlots ||
+                        std::chrono::steady_clock::now() < mStageSince + std::chrono::milliseconds(kFrameWaitTimeoutMs)) {
                         continue;
                     }
                     if (mStage == Stage::WaitOn) {
@@ -387,7 +358,6 @@ private:
                 writeSysfs(kHbmPath, "0");
                 writeSysfs(kDimlayerPath, "0");
                 std::lock_guard<std::mutex> lock(mMutex);
-                mHbmOn = false;
                 mStageSince = std::chrono::steady_clock::now();
             }
         }
@@ -398,8 +368,6 @@ private:
     QPointer<QQuickWindow> mWindow;
     bool mExit = false;
     bool mTargetPressed = false;
-    bool mHbmOn = false;
-    bool mDisableInFlight = false;
     int mActiveRenderSlots = 0;
     bool mSynced = false;
     bool mDelayDisarm = false;
