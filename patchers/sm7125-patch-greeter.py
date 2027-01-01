@@ -17,19 +17,17 @@ UDFPS_REL_CANDIDATES = (
     "usr/share/lomiri/Components/UdfpsOverlay.qml",
 )
 
-COVER_PAGE_MARKER = "id: chargingHint\n        anchors.horizontalCenter: parent.horizontalCenter\n        anchors.bottom: parent.bottom\n        anchors.bottomMargin: units.gu(1.5)\n"
-COVER_PAGE_REPLACEMENTS = [
-    (
-        "        id: chargingHint\n"
-        "        anchors.horizontalCenter: parent.horizontalCenter\n"
-        "        anchors.bottom: parent.bottom\n"
-        "        anchors.bottomMargin: units.gu(5)\n",
-        "        id: chargingHint\n"
-        "        anchors.horizontalCenter: parent.horizontalCenter\n"
-        "        anchors.bottom: parent.bottom\n"
-        "        anchors.bottomMargin: units.gu(1.5)\n",
-    ),
-]
+COVER_PAGE_HINTS = (
+    "        id: chargingHint\n",
+    "        id: swipeHint\n"
+    '        objectName: "swipeHint"\n'
+    "        property real baseOpacity: 0.5\n"
+    "        opacity: 0.0\n",
+)
+COVER_PAGE_ANCHORS = (
+    "        anchors.horizontalCenter: parent.horizontalCenter\n"
+    "        anchors.bottom: parent.bottom\n"
+)
 
 INFOGRAPHICS_MARKER = "infographic.model ? infographic.model.currentDay : 0"
 INFOGRAPHICS_REPLACEMENTS = [
@@ -91,7 +89,13 @@ def main() -> int:
     patch_file(os.path.join(root, GREETER_VIEW_REL), LABEL, GREETER_VIEW_MARKER, GREETER_VIEW_REPLACEMENTS)
     patch_file(os.path.join(root, INFOGRAPHICS_REL), LABEL, INFOGRAPHICS_MARKER, INFOGRAPHICS_REPLACEMENTS)
     if any(os.path.isfile(os.path.join(root, rel)) for rel in UDFPS_REL_CANDIDATES):
-        patch_file(os.path.join(root, COVER_PAGE_REL), LABEL, COVER_PAGE_MARKER, COVER_PAGE_REPLACEMENTS)
+        # Earlier images already moved chargingHint. Check each hint independently.
+        cover_page = os.path.join(root, COVER_PAGE_REL)
+        for hint in COVER_PAGE_HINTS:
+            prefix = hint + COVER_PAGE_ANCHORS
+            original = prefix + "        anchors.bottomMargin: units.gu(5)\n"
+            updated = prefix + "        anchors.bottomMargin: units.gu(1.5)\n"
+            patch_file(cover_page, LABEL, updated, [(original, updated)])
     return 0
 
 
