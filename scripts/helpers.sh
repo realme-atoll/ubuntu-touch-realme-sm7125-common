@@ -6,6 +6,28 @@ _OV_ROOT=""
 _OV_MERGED=""
 _ROOTFS_MNT=""
 
+require_file() {
+    [[ -f "$1" && -s "$1" ]] || {
+        echo "ERROR: $1 is missing or empty. $2" >&2
+        exit 1
+    }
+}
+
+format_ext4() {
+    local image="$1" label="$2" mkfs_bin info
+    mkfs_bin="$(command -v mkfs.ext4 || command -v mke2fs)" || {
+        echo "ERROR: Install e2fsprogs to create $image." >&2
+        exit 1
+    }
+    "$mkfs_bin" -F -q -t ext4 -b 4096 -L "$label" "$image"
+    # Both the rootfs and recovery placeholders target the atoll 4.14 kernel.
+    # Older e2fsprogs do not recognize -O ^orphan_file at format time.
+    info="$(LC_ALL=C dumpe2fs -h "$image" 2>/dev/null)"
+    if [[ "$info" == *orphan_file* ]]; then
+        tune2fs -O '^orphan_file' "$image" >/dev/null
+    fi
+}
+
 resolve_latest_ut_release() {
     if [[ "${UT_OFFLINE:-0}" == "1" || -n "${UT_ROOTFS_URL:-}" ]]; then
         [[ -n "${UT_ROOTFS_URL:-}" ]] && ROOTFS_URL="$UT_ROOTFS_URL"
@@ -99,13 +121,11 @@ _cleanup_ov_mounts() {
 }
 
 cleanup_rootfs_mounts() {
-    _cleanup_ov_mounts || true
+    _cleanup_ov_mounts || return 1
     if [[ -n "$_ROOTFS_MNT" ]]; then
-        if mountpoint -q "$_ROOTFS_MNT" 2>/dev/null; then
-            if ! sudo umount "$_ROOTFS_MNT"; then
-                echo "WARNING: Leaving $_ROOTFS_MNT mounted because unmount failed." >&2
-                return 0
-            fi
+        if ! sudo umount "$_ROOTFS_MNT"; then
+            echo "ERROR: Cannot unmount $_ROOTFS_MNT. Refusing to process a mounted image." >&2
+            return 1
         fi
         rmdir "$_ROOTFS_MNT" 2>/dev/null || true
         _ROOTFS_MNT=""
@@ -183,6 +203,7 @@ build_qml_plugin() {
     fi
 
     echo ">>> Installing Sm7125.Udfps QML plugin -> ${qml_dst#"$mnt"}"
+    require_file "$out_so" "Failed to build Sm7125.Udfps."
     sudo mkdir -p "$qml_dst"
     sudo install -m 0755 "$out_so" "$qml_dst/libsm7125udfps.so"
     sudo install -m 0644 "$qml_src/qmldir" "$qml_dst/qmldir"

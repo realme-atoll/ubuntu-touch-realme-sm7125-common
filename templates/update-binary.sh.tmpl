@@ -1,6 +1,11 @@
 #!/sbin/sh
 OUTFD="$2"
 ZIPFILE="$3"
+BLOCK=/dev/block/by-name
+MAPPER=/dev/block/mapper
+LOGICAL="product system_ext odm vendor system"
+WORK=""
+STARTED=0
 
 ui_print() {
     echo "ui_print $1" >> "/proc/self/fd/$OUTFD"
@@ -9,116 +14,171 @@ ui_print() {
 
 abort() {
     ui_print "ERROR: $1"
-    cleanup
     exit 1
 }
 
-WORK=""
 cleanup() {
-    if [ -n "$WORK" ] && [ -d "$WORK" ]; then
-        rm -rf "$WORK"
+    if [ "$STARTED" = 1 ]; then
+        ui_print "Incomplete flash. Stay in recovery and retry or restore your backup."
     fi
+    [ -z "$WORK" ] || rm -rf "$WORK" || ui_print "Check leftover staging files in $WORK"
 }
 trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
-ui_print "========================================"
-ui_print " __OS_NAME__"
-ui_print " Device: __DEVICE__ (Recovery Installer)"
-ui_print "========================================"
-
-for tool in unzip dd lptools simg2img od df; do
-    command -v "$tool" >/dev/null 2>&1 || abort "Missing required recovery tool: $tool"
+ui_print "Installing __OS_NAME__ for __DEVICE__"
+for tool in unzip dd lptools simg2img od tr df awk cat blockdev getprop mktemp mv readlink rm sha256sum sync umount wc; do
+    command -v "$tool" >/dev/null 2>&1 || abort "Missing recovery tool: $tool"
 done
 
-[ -e "/dev/block/by-name/boot" ] || abort "Missing /dev/block/by-name/boot"
-[ -e "/dev/block/by-name/super" ] || abort "Missing /dev/block/by-name/super (dynamic partitions required)"
-
-# Pick a writable staging directory with enough free space for extracting one image at a time.
-MIN_KB=__MIN_KB__
-for cand in /tmp /data/local/tmp /cache /sdcard; do
-    mkdir -p "$cand" 2>/dev/null || continue
-    AVAIL_KB=$(df -Pk "$cand" 2>/dev/null | awk 'NR==2 {print $4}')
-    case "$AVAIL_KB" in
-        ''|*[!0-9]*) continue ;;
-    esac
-    if [ "$AVAIL_KB" -ge "$MIN_KB" ]; then
-        WORK="$cand/.linux_flash_$$"
-        break
-    fi
+# A unified recovery can report a generic codename. Prefer the hardware ID.
+case "$(cat /proc/oppoVersion/prjName 2>/dev/null || cat /proc/oplusVersion/prjName 2>/dev/null)" in
+    19721) DEVICE=RMX2061 ;;
+    206B1|206b1) DEVICE=RMX2170 ;;
+    20711) DEVICE=RMX3081 ;;
+    "") DEVICE=$(getprop ro.product.device) ;;
+    *) abort "Unrecognized Realme project ID" ;;
+esac
+[ "$DEVICE" = "__DEVICE__" ] || abort "Expected __DEVICE__, found ${DEVICE:-unknown device}"
+for prop in ro.boot.slot_suffix ro.boot.slot; do
+    slot=$(getprop "$prop") || abort "Cannot determine slot layout"
+    [ -z "$slot" ] || abort "This package requires an A-only device"
 done
-[ -n "$WORK" ] || abort "Need at least $((MIN_KB / 1024)) MB free in /tmp, /data/local/tmp, /cache, or /sdcard"
-mkdir -p "$WORK" || abort "Failed to create staging dir $WORK"
-ui_print "- Staging dir: $WORK"
-
-__SIZE_VARS__
-
-ui_print "- Unmounting partitions..."
-for mp in $(awk '$1 ~ "^/dev/block/(mapper/|dm-)" && $2 != "/data" && $2 != "/sdcard" {print $2}' /proc/mounts 2>/dev/null); do
-    umount "$mp" >/dev/null 2>&1 || umount -l "$mp" >/dev/null 2>&1 || true
+for slot in a b; do
+    [ ! -e "$BLOCK/boot_$slot" ] || abort "Unexpected A/B boot partitions"
 done
 
-if [ -n "__LOGICAL_PARTS__" ]; then
-    ui_print "- Clearing logical partitions in super..."
-    if [ -d /dev/block/mapper ]; then
-        for d in /dev/block/mapper/*; do
-            n="$(basename "$d")"
-            case "$n" in
-                control|by-uuid|userdata|metadata|swap|super|'*') continue ;;
-            esac
-            lptools unmap "$n" >/dev/null 2>&1 || true
-            lptools remove "$n" >/dev/null 2>&1 || true
-        done
-    fi
-    for p in system system_ext product vendor odm vendor_dlkm odm_dlkm system_dlkm my_product my_engineering my_stock my_heytap my_company my_carrier my_region my_preload my_bigball my_manifest my_custom my_version; do
-        lptools unmap "$p" >/dev/null 2>&1 || true
-        lptools remove "$p" >/dev/null 2>&1 || true
-    done
-__CREATE_LOGICAL_BLOCK__
-fi
-
-flash_img() {
-    ARC="$1"
-    DEST="$2"
-    LABEL="$3"
-    TMP_IMG="$WORK/$(basename "$ARC")"
-    rm -f "$TMP_IMG"
-    ui_print "- Extracting $LABEL..."
-    unzip -p "$ZIPFILE" "$ARC" > "$TMP_IMG" || abort "Failed to extract $ARC"
-    MAGIC=$(od -An -tx4 -N4 "$TMP_IMG" 2>/dev/null | tr -d ' \n')
-    if [ "$MAGIC" = "ed26ff3a" ]; then
-        ui_print "- Flashing sparse $LABEL -> $DEST..."
-        simg2img "$TMP_IMG" "$DEST" || abort "simg2img failed for $LABEL"
-    else
-        ui_print "- Flashing raw $LABEL -> $DEST..."
-        dd if="$TMP_IMG" of="$DEST" bs=4M conv=fsync || abort "dd failed for $LABEL"
-    fi
-    rm -f "$TMP_IMG"
-    sync
+check_target() {
+    [ -b "$1" ] || abort "Missing block device $1"
+    [ "$(blockdev --getro "$1")" = 0 ] || abort "Cannot write $1"
+    limit=$(blockdev --getsize64 "$1") || abort "Cannot check size of $1"
+    [ "$limit" -ge "$2" ] || abort "$1 is too small"
 }
 
-__FLASH_LOGICAL_BLOCK__
-__FLASH_RAW_BLOCK__
+check_target "$BLOCK/boot" __SIZE_BOOT__
+check_target "$BLOCK/dtbo" __SIZE_DTBO__
+check_target "$BLOCK/super" __GROUP_REQUIRED__
+awk '$2 == "/data" && $3 ~ /^(ext4|f2fs)$/ {ok=1} END {exit !ok}' /proc/mounts ||
+    abort "Mount and unlock /data in recovery before installing"
+free_kb=$(df -Pk /data | awk 'NR == 2 {print $4}')
+[ "${free_kb:-0}" -ge $((__MIN_MIB__ * 1024)) ] || abort "Need __MIN_MIB__ MiB free on /data"
+WORK=$(mktemp -d /data/.ut-flash.XXXXXX) || abort "Cannot stage images on /data"
+unzip -p "$ZIPFILE" SHA256SUMS > "$WORK/SHA256SUMS" || abort "Missing image checksums"
 
-for part in system system_ext product vendor odm; do
-    if [ -e "/dev/block/mapper/$part" ] || lptools map "$part" >/dev/null 2>&1; then
-        continue
-    fi
-    FREE_BYTES=$(lptools free 2>/dev/null | awk '/^Free space:/ {print $3; exit}')
-    case "$FREE_BYTES" in
-        ''|*[!0-9]*) FREE_BYTES=0 ;;
+# Check the entire archive before any changes to super. Decode sparse files
+# here so even a malformed final chunk fails before the first partition write.
+stage_image() {
+    image="$WORK/$1.img"
+    entry="images/$1.img"
+    ui_print "- Checking $entry"
+    unzip -p "$ZIPFILE" "$entry" > "$image" || abort "Cannot extract $entry"
+    expected=$(awk -v path="$entry" '$2 == path {print $1}' "$WORK/SHA256SUMS")
+    actual=$(sha256sum "$image") || abort "Cannot calculate checksum of $entry"
+    [ "${actual%% *}" = "$expected" ] || abort "Checksum mismatch for $entry"
+    magic=$(od -An -tx1 -N8 "$image" | tr -d ' \n')
+    case "$1:$magic" in
+        boot:414e44524f494421|dtbo:d7b7ab1e*) ;;
+        boot:*|dtbo:*) abort "Invalid header for $entry" ;;
+        *)
+            case "$magic" in
+                3aff26ed*)
+                    simg2img "$image" "$image.raw" || abort "Cannot decode $entry"
+                    mv -f "$image.raw" "$image" || abort "Cannot stage $entry"
+                    ;;
+            esac
+            [ "$(od -An -tx1 -j1080 -N2 "$image" | tr -d ' \n')" = 53ef ] ||
+                abort "Invalid ext4 image in $entry"
+            ;;
     esac
-    [ "$FREE_BYTES" -ge 16777216 ] || continue
-    ui_print "- Creating $part partition in super..."
-    if lptools create "$part" 16777216 >/dev/null 2>&1 && lptools map "$part" >/dev/null 2>&1; then
-        if command -v mke2fs >/dev/null 2>&1 && [ -e "/dev/block/mapper/$part" ]; then
-            mke2fs -F -q -t ext4 -b 4096 -L "$part" "/dev/block/mapper/$part" >/dev/null 2>&1 || true
-        fi
+    [ "$(wc -c < "$image")" -eq "$2" ] || abort "Unexpected size of $entry"
+}
+
+stage_image system __SIZE_SYSTEM__
+stage_image vendor __SIZE_VENDOR__
+stage_image odm __SIZE_ODM__
+stage_image dummy-ext4 __SIZE_DUMMY_EXT4__
+stage_image dtbo __SIZE_DTBO__
+stage_image boot __SIZE_BOOT__
+sync || abort "Failed to sync staged images"
+
+# Account for space that can be reclaimed from these five partitions alone.
+# A missing or unmappable partition contributes zero to the estimate.
+mapper_path() {
+    target=$(readlink -f "$MAPPER/$1") || abort "Cannot resolve $1"
+    [ -b "$target" ] && [ "$(cat "/sys/class/block/${target##*/}/dm/name")" = "$1" ] ||
+        abort "Unexpected mapping for $1"
+}
+
+logical_size() {
+    case "$1" in
+        product|system_ext) size=__SIZE_DUMMY_EXT4__ ;;
+        odm) size=__SIZE_ODM__ ;;
+        vendor) size=__SIZE_VENDOR__ ;;
+        system) size=__SIZE_SYSTEM__ ;;
+        *) abort "Unknown logical partition $1" ;;
+    esac
+}
+
+capacity=$(lptools free) || abort "Cannot read super metadata"
+available=$(echo "$capacity" | awk '/^Free space:/ {print $3}')
+case "$available" in
+    ''|*[!0-9]*) abort "Cannot determine free space in super" ;;
+esac
+shrink=""
+grow=""
+for part in $LOGICAL; do
+    bytes=0
+    if [ -b "$MAPPER/$part" ] || lptools map "$part" >/dev/null 2>&1; then
+        mapper_path "$part"
+        bytes=$(blockdev --getsize64 "$target") || abort "Cannot measure $part"
+        available=$((available + bytes))
+    fi
+    logical_size "$part"
+    if [ "$bytes" -gt "$size" ]; then
+        shrink="$shrink $part"
+    else
+        grow="$grow $part"
     fi
 done
+[ "$available" -ge __GROUP_REQUIRED__ ] || abort "Insufficient space in super. Other partitions will be preserved."
 
-ui_print "========================================"
-ui_print " Install complete!"
-ui_print " Clean flash (from another OS): Format Data (type 'yes')."
-ui_print " Dirty flash (same OS update): Reboot directly to keep data."
-ui_print "========================================"
+for mp in /system_ext /product /odm /vendor /system /system_root; do
+    if awk -v mp="$mp" '$2 == mp && $1 ~ /^\/dev\/block\/(dm-|mapper\/)/ {found=1} END {exit !found}' /proc/mounts; then
+        umount "$mp" || abort "Unmount $mp before installing"
+    fi
+done
+for part in $LOGICAL; do
+    lptools unmap "$part" || abort "Cannot unmap $part. Check recovery mounts."
+done
+
+# Release all reclaimable space before growing any partition. lptools create refuses
+# existing entries and automatically maps a newly created partition.
+ui_print "- Preparing Ubuntu Touch logical partitions"
+STARTED=1
+for part in $shrink $grow; do
+    logical_size "$part"
+    lptools resize "$part" "$size" || lptools create "$part" "$size" || abort "Cannot allocate $part"
+    [ -b "$MAPPER/$part" ] || lptools map "$part" || abort "Cannot map $part"
+    mapper_path "$part"
+    check_target "$target" "$size"
+    [ "$limit" = "$size" ] || abort "Wrong mapped size for $part"
+done
+
+flash_image() {
+    ui_print "- Flashing $1"
+    dd if="$WORK/$2.img" of="$3" bs=4M conv=fsync || abort "Failed writing $1"
+}
+
+for part in $LOGICAL; do
+    mapper_path "$part"
+    case "$part" in
+        product|system_ext) flash_image "$part" dummy-ext4 "$target" ;;
+        *) flash_image "$part" "$part" "$target" ;;
+    esac
+done
+flash_image dtbo dtbo "$BLOCK/dtbo"
+flash_image boot boot "$BLOCK/boot"
+sync || abort "Could not sync partition writes"
+STARTED=0
+ui_print "Installation complete. Reboot to System."
 exit 0

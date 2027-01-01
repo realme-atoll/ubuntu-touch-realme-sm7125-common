@@ -30,7 +30,8 @@ deviceinfo_bootimg_os_patch_level="2024-02"
 deviceinfo_bootimg_board="atoll"
 deviceinfo_bootimg_partition_size="67108864"
 deviceinfo_dtb="206B1/atoll-ab.dtb 206B1/atollp.dtb"
-deviceinfo_skip_dtbo_partition="true"
+# Halium builds the full board-specific table for the dedicated DTBO partition.
+deviceinfo_prebuilt_dtbo="../out/target/product/${deviceinfo_codename}/dtbo.img"
 
 deviceinfo_flash_method="fastbootd"
 deviceinfo_use_overlaystore="true"

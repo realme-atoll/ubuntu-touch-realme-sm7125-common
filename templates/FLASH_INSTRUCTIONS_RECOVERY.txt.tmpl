@@ -1,23 +1,23 @@
-__OS_NAME__ - __DEVICE__ (Recovery)
+__OS_NAME__ for __DEVICE__ via recovery
 
-Prerequisites:
-  - Unlocked bootloader and matching Android 11 firmware for __DEVICE__.
-  - Back up your data off the phone (Clean Flash erases internal storage).
+Use an unlocked A-only __DEVICE__ with matching Android 11 firmware. Back up
+your files off the phone and charge the battery before starting.
 
-Clean Flash (from Android / Realme UI / Sailfish OS / Droidian):
-  1. Boot into OrangeFox / TWRP recovery.
-  2. If coming from encrypted Android (or if /tmp is too small for staging),
-     Format Data (type 'yes') first so /data is unencrypted and writable.
-  3. Flash this recovery zip.
-     The installer automatically clears all existing logical partitions inside super,
-     creates system, vendor, odm (plus dummy system_ext/product when space allows),
-     and flashes boot, dtbo (if present), system, vendor, and odm.
-  4. If you did not Format Data in step 2, Format Data (type 'yes') now.
-     (Default f2fs matches fstab.default; ext4 also works. Only required once
-     when coming from another OS.)
-  5. Reboot to System.
+1. Boot into a compatible OrangeFox or TWRP recovery with lptools (including
+   free and resize), simg2img, blockdev and sha256sum.
 
-Dirty Flash / Update (existing __OS_NAME__ install, keeps userdata):
-  1. Boot into recovery.
-  2. Flash this recovery zip directly.
-  3. Reboot to System.
+2. On an existing Ubuntu Touch install, mount and unlock /data. Skip formatting.
+   For a first install from another OS, back up first, then use Format Data
+   and type yes. This ERASES userdata and internal storage. Reboot to recovery
+   and mount /data before copying the ZIP back to the phone.
+
+3. Leave at least __MIN_MIB__ MiB free on /data in addition to the ZIP. The
+   installer stages and verifies all six images there before modifying super.
+
+4. Flash this recovery ZIP. The installer replaces system, vendor and odm and
+   writes empty 16 MiB ext4 images to product and system_ext. It then writes
+   dtbo and finally boot. It leaves other logical partitions and user files
+   in place and removes its temporary staging directory on exit.
+
+5. Reboot to System only after the installation succeeds. If a write fails,
+   keep recovery open and retry with a verified ZIP or restore your backup.

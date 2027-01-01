@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Standalone Ubuntu Touch 24.04 (Halium 11.0) builder for Realme SM7125 (RMX2061, RMX2170, RMX3081).
-# Follows the official Halium 11.0 / UBports deviceinfo + overlaystore build flow
-# with full parity to the build-farm packager and zero external script dependencies.
+# Ubuntu Touch 24.04 builder for Realme SM7125 (RMX2061, RMX2170, RMX3081).
+# Combines a local Halium 11.0 build with UBports rootfs and device overlays.
 #
 # Usage (from the Halium 11.0 source root):
 #   ./ubuntu-touch-realme-sm7125-common/build.sh [-d <codename>] [--hal-only | --boot-only | --rootfs-only | --package-only]
@@ -58,6 +57,10 @@ DEFAULT_OTA_CHANNEL="24.04-2.x/arm64/android9plus/daily"
 
 # shellcheck disable=SC1090
 source "$DEVICEINFO"
+if [[ "$deviceinfo_codename" != "$TARGET_CODENAME" ]]; then
+    echo "ERROR: $DEVICEINFO declares the wrong target ($deviceinfo_codename)." >&2
+    exit 1
+fi
 
 ROOTFS_URL="${deviceinfo_rootfs_url:-$DEFAULT_ROOTFS_URL}"
 OTA_CHANNEL="${deviceinfo_ota_channel:-$DEFAULT_OTA_CHANNEL}"
@@ -84,10 +87,12 @@ build_hal() {
     export TARGET_BOOTANIMATION="$SCRIPT_DIR/bootanimation/bootanimation.zip"
     m -j"$(nproc)" bootimage dtboimage systemimage vendorimage odmimage
     set -u
-    cp -f "out/target/product/${deviceinfo_codename}/vendor.img" "$OUT_STAGE/vendor.img"
-    cp -f "out/target/product/${deviceinfo_codename}/odm.img" "$OUT_STAGE/odm.img"
-    cp -f "out/target/product/${deviceinfo_codename}/system.img" "$OUT_STAGE/android-system.img"
-    mkdir -p "$TREE_ROOT/out"
+    local prod_out="$TREE_ROOT/out/target/product/${deviceinfo_codename}" img
+    for img in vendor.img odm.img system.img dtb.img dtbo.img; do
+        require_file "$prod_out/$img" "Check the Halium build outputs."
+    done
+    cp -f "$prod_out/vendor.img" "$prod_out/odm.img" "$OUT_STAGE/"
+    cp -f "$prod_out/system.img" "$OUT_STAGE/android-system.img"
     printf 'os_type=ubuntu\ndevice=%s\nvariant=%s\n' "$deviceinfo_codename" "$BUILD_VARIANT" > "$hal_marker"
 }
 
@@ -96,27 +101,26 @@ build_halium_boot() {
     local initrd_name="halium-boot-ramdisk.img"
     [[ "$deviceinfo_prebuilt_boot_ramdisk_source" == *"dynparts-lvm"* ]] && initrd_name="halium-boot-ramdisk-lvm.img"
     local initrd="$CACHE_DIR/$initrd_name"
-    local ramdisk_for_boot="$initrd"
+    local ramdisk_for_boot="$OUT_STAGE/halium-boot-ramdisk-merged.img"
     local ramdisk_overlay="$SCRIPT_DIR/ramdisk-overlay"
     local kernel_img="$prod_out/obj/KERNEL_OBJ/arch/arm64/boot/${KERNEL_IMAGE_NAME}"
     local dtb_img="$prod_out/dtb.img"
     local mkbootimg_bin="$TREE_ROOT/out/host/linux-x86/bin/mkbootimg"
 
-    [[ ! -f "$kernel_img" && -f "$prod_out/kernel" ]] && kernel_img="$prod_out/kernel"
+    [[ ! -s "$kernel_img" && -s "$prod_out/kernel" ]] && kernel_img="$prod_out/kernel"
+    require_file "$kernel_img" "Run --hal-only first."
+    require_file "$dtb_img" "Run --hal-only first."
+    require_file "$ramdisk_overlay/scripts/init-bottom/udev" "Check the ramdisk overlay."
     download_cached "$deviceinfo_prebuilt_boot_ramdisk_source" "$initrd" "Halium dynparts initrd"
+    require_file "$initrd" "Check the Halium initrd download."
 
-    if [[ -d "$ramdisk_overlay" ]]; then
-        echo ">>> Appending ramdisk-overlay to initrd (official cpio append)"
-        ramdisk_for_boot="$OUT_STAGE/halium-boot-ramdisk-merged.img"
-        cp -f "$initrd" "$ramdisk_for_boot"
-        (cd "$ramdisk_overlay" && find . | cpio -o -H newc | gzip -9 >> "$ramdisk_for_boot")
+    echo ">>> Appending ramdisk-overlay to initrd"
+    cp -f "$initrd" "$ramdisk_for_boot"
+    (cd "$ramdisk_overlay" && find . | cpio -o -H newc | gzip -9 >> "$ramdisk_for_boot")
+
+    if [[ ! -x "$mkbootimg_bin" ]]; then
+        mkbootimg_bin="$(command -v mkbootimg)" || { echo "ERROR: Missing mkbootimg." >&2; exit 1; }
     fi
-
-    [[ -f "$kernel_img" ]] || { echo "ERROR: $kernel_img not found; run with --hal-only first." >&2; exit 1; }
-    [[ -x "$mkbootimg_bin" ]] || mkbootimg_bin="$(command -v mkbootimg)"
-
-    local dtb_args=()
-    [[ -f "$dtb_img" ]] && dtb_args=(--dtb "$dtb_img")
 
     local os_ver="${deviceinfo_bootimg_os_version:-11}"
     [[ "$os_ver" =~ ^[0-9]+$ ]] && os_ver="${os_ver}.0.0"
@@ -125,7 +129,7 @@ build_halium_boot() {
     "$mkbootimg_bin" \
         --kernel "$kernel_img" \
         --ramdisk "$ramdisk_for_boot" \
-        "${dtb_args[@]}" \
+        --dtb "$dtb_img" \
         --header_version "$deviceinfo_bootimg_header_version" \
         --pagesize "$deviceinfo_flash_pagesize" \
         --base "$deviceinfo_flash_offset_base" \
@@ -137,14 +141,16 @@ build_halium_boot() {
         --os_patch_level "$deviceinfo_bootimg_os_patch_level" \
         --board "$deviceinfo_bootimg_board" \
         --cmdline "$deviceinfo_kernel_cmdline" \
-        -o "$OUT_STAGE/halium-boot.img"
+        -o "$OUT_STAGE/halium-boot.img.part"
 
     local size
-    size="$(stat -c%s "$OUT_STAGE/halium-boot.img")"
+    require_file "$OUT_STAGE/halium-boot.img.part" "Check mkbootimg."
+    size="$(stat -c%s "$OUT_STAGE/halium-boot.img.part")"
     if (( size > deviceinfo_bootimg_partition_size )); then
         echo "ERROR: halium-boot.img ($size) exceeds partition size ($deviceinfo_bootimg_partition_size)" >&2
         exit 1
     fi
+    mv -f "$OUT_STAGE/halium-boot.img.part" "$OUT_STAGE/halium-boot.img"
 }
 
 build_rootfs() {
@@ -155,28 +161,38 @@ build_rootfs() {
     local size_mb="${deviceinfo_system_partition_size%M}"
     local android_sys="$OUT_STAGE/android-system.img"
 
-    [[ -f "$android_sys" ]] || android_sys="$TREE_ROOT/out/target/product/${deviceinfo_codename}/system.img"
-    [[ -f "$android_sys" ]] || { echo "ERROR: Android container system.img not found; run with --hal-only first." >&2; exit 1; }
+    require_file "$android_sys" "Run --hal-only first."
 
-    for tool in curl cpio gzip truncate mkfs.ext4 e2fsck img2simg python3; do
+    local ov file tool
+    local qml_src="$SCRIPT_DIR/device-overlays/udfps/qml-plugin"
+    local -a overlays
+    read -r -a overlays <<< "${deviceinfo_overlays:-$deviceinfo_codename}"
+    [[ -d "$SCRIPT_DIR/overlay/system" ]] || { echo "ERROR: Missing common overlay/system." >&2; exit 1; }
+    for ov in "${overlays[@]}"; do
+        [[ -d "$SCRIPT_DIR/device-overlays/$ov/overlay/system" ]] || { echo "ERROR: Missing overlay '$ov'." >&2; exit 1; }
+        if [[ "$ov" == udfps ]]; then
+            for file in sm7125udfps.pro sm7125udfps_plugin.cpp qmldir; do
+                require_file "$qml_src/$file" "Check the UDFPS plugin sources."
+            done
+        fi
+    done
+
+    for tool in curl truncate mkfs.ext4 dumpe2fs tune2fs mountpoint e2fsck img2simg python3; do
         command -v "$tool" >/dev/null 2>&1 || { echo "ERROR: Missing required host tool '$tool'." >&2; exit 1; }
     done
     resolve_latest_ut_release
-    _UT_RELEASE_RESOLVED=1
     download_cached "$ROOTFS_URL" "$tarball" "Ubuntu Touch ${UT_RELEASE} rootfs"
 
     echo ">>> Building Ubuntu Touch sparse system.img (${size_mb}M)"
     mkdir -p "$mnt"
     mountpoint -q "$mnt" 2>/dev/null && sudo umount "$mnt"
-    rm -f "$raw_img" "$sparse_img"
+    rm -f "$raw_img" "$sparse_img" "$sparse_img.part" "$OUT_STAGE/.rootfs-release"
     truncate -s "${size_mb}M" "$raw_img"
-    mkfs.ext4 -F -b 4096 -L ubuntu "$raw_img" >/dev/null
-    # Kernel 4.14 does not support ext4 orphan_file enabled by newer e2fsprogs
-    dumpe2fs -h "$raw_img" 2>/dev/null | grep -q orphan_file && tune2fs -O '^orphan_file' "$raw_img" >/dev/null
+    format_ext4 "$raw_img" ubuntu
 
-    _ROOTFS_MNT="$mnt"
     trap cleanup_rootfs_mounts EXIT
     sudo mount -o loop "$raw_img" "$mnt"
+    _ROOTFS_MNT="$mnt"
 
     sudo tar --numeric-owner -xpf "$tarball" -C "$mnt"
     sudo mkdir -p \
@@ -221,25 +237,16 @@ build_rootfs() {
         sudo mkdir -p "$overlay_dest"
     fi
 
-    if [[ -d "$SCRIPT_DIR/overlay/system" ]]; then
-        echo ">>> Applying common overlay/system -> ${overlay_dest#"$mnt"}"
-        sudo cp -a "$SCRIPT_DIR/overlay/system/." "$overlay_dest/"
-    fi
-
-    local ov
-    for ov in ${deviceinfo_overlays:-$deviceinfo_codename}; do
-        local ov_dir="$SCRIPT_DIR/device-overlays/$ov/overlay"
-        if [[ -d "$ov_dir" ]]; then
-            echo ">>> Applying device-overlay '$ov' -> ${overlay_dest#"$mnt"}"
-            sudo cp -a "$ov_dir/." "$overlay_dest/"
-        fi
-        local qml_src="$SCRIPT_DIR/device-overlays/$ov/qml-plugin"
-        if [[ -d "$qml_src" && -f "$qml_src/sm7125udfps.pro" ]]; then
+    # In direct-copy mode overlay_dest is the rootfs. Preserve existing system users' files.
+    echo ">>> Applying common overlay/system -> ${overlay_dest#"$mnt"}"
+    sudo cp -a --no-preserve=ownership "$SCRIPT_DIR/overlay/system/." "$overlay_dest/"
+    for ov in "${overlays[@]}"; do
+        echo ">>> Applying device-overlay '$ov' -> ${overlay_dest#"$mnt"}"
+        sudo cp -a --no-preserve=ownership "$SCRIPT_DIR/device-overlays/$ov/overlay/system/." "$overlay_dest/"
+        if [[ "$ov" == udfps ]]; then
             build_qml_plugin "$mnt" "$qml_src" "$overlay_dest/usr/lib/aarch64-linux-gnu/qt5/qml/Sm7125/Udfps"
         fi
     done
-
-    sudo chown -R root:root "$overlay_dest"
 
     if [[ -d "$SCRIPT_DIR/patchers" ]]; then
         echo ">>> Running SM7125 QML patchers"
@@ -260,50 +267,45 @@ build_rootfs() {
         echo "ERROR: e2fsck failed on $raw_img (exit $rc)" >&2
         exit 1
     fi
-    img2simg "$raw_img" "$sparse_img"
+    img2simg "$raw_img" "$sparse_img.part"
+    require_file "$sparse_img.part" "Check img2simg."
+    printf '%s\n' "$UT_RELEASE" > "$OUT_STAGE/.rootfs-release"
+    mv -f "$sparse_img.part" "$sparse_img"
     rm -f "$raw_img"
 }
 
 package_zips() {
-    local prod_out="$TREE_ROOT/out/target/product/${deviceinfo_codename}"
+    local dtbo_img="$SCRIPT_DIR/$deviceinfo_prebuilt_dtbo"
     local stage="$OUT_STAGE/.pkg_stage"
     local stamp rel os_name size_mb size_bytes fb_zip rec_zip
+    require_file "$OUT_STAGE/halium-boot.img" "Run --boot-only first."
+    # Only the staged system image contains Ubuntu. The product image is the Android container.
+    require_file "$OUT_STAGE/system.img" "Run --rootfs-only first."
+    require_file "$OUT_STAGE/vendor.img" "Run --hal-only first."
+    require_file "$OUT_STAGE/odm.img" "Run --hal-only first."
+    require_file "$dtbo_img" "Run --hal-only first."
+
     stamp="$(date +%Y%m%d)"
-    if [[ "${_UT_RELEASE_RESOLVED:-0}" != "1" ]]; then
-        resolve_latest_ut_release
-        _UT_RELEASE_RESOLVED=1
+    # A separate --package-only invocation must not re-query CI and relabel an existing rootfs.
+    rel="$UT_RELEASE"
+    if [[ -s "$OUT_STAGE/.rootfs-release" ]]; then
+        read -r rel < "$OUT_STAGE/.rootfs-release"
     fi
-    rel="${UT_RELEASE:-24.04-2.x}"
     os_name="Ubuntu Touch ${rel} (Halium ${deviceinfo_halium_version:-11}.0)"
     size_mb="${deviceinfo_system_partition_size%M}"
     size_bytes="$(( size_mb * 1024 * 1024 ))"
     fb_zip="$OUT_STAGE/UbuntuTouch-${rel}-Halium${deviceinfo_halium_version:-11}-${deviceinfo_codename}-${stamp}-fastboot.zip"
     rec_zip="$OUT_STAGE/UbuntuTouch-${rel}-Halium${deviceinfo_halium_version:-11}-${deviceinfo_codename}-${stamp}-recovery.zip"
 
+    export PATH="$PATH:/usr/sbin:/sbin"
     command -v zip >/dev/null 2>&1 || { echo "ERROR: Missing 'zip'." >&2; exit 1; }
     rm -rf "$stage"
     mkdir -p "$stage/META-INF/com/google/android" "$stage/images"
 
-    local boot_src="$OUT_STAGE/halium-boot.img"
-    [[ -f "$boot_src" ]] || { echo "ERROR: $boot_src not found; run --boot-only first." >&2; exit 1; }
-    cp -f "$boot_src" "$stage/images/boot.img"
-
-    for img in system.img vendor.img odm.img dtbo.img; do
-        if [[ -f "$OUT_STAGE/$img" ]]; then
-            cp -f "$OUT_STAGE/$img" "$stage/images/$img"
-        elif [[ -f "$prod_out/$img" ]]; then
-            cp -f "$prod_out/$img" "$stage/images/$img"
-        fi
-    done
-    [[ -f "$stage/images/system.img" ]] || { echo "ERROR: system.img not found; run --rootfs-only first." >&2; exit 1; }
-
-    export PATH="$PATH:/usr/sbin:/sbin"
-    local mkfs_bin
-    mkfs_bin="$(command -v mkfs.ext4 || command -v mke2fs || true)"
-    if [[ -n "$mkfs_bin" ]]; then
-        truncate -s 16M "$stage/images/dummy-ext4.img"
-        "$mkfs_bin" -F -q -t ext4 -b 4096 -L dummy "$stage/images/dummy-ext4.img"
-    fi
+    truncate -s 16M "$stage/images/dummy-ext4.img"
+    format_ext4 "$stage/images/dummy-ext4.img" dummy
+    cp -f "$OUT_STAGE/halium-boot.img" "$stage/images/boot.img"
+    cp -f "$OUT_STAGE/system.img" "$OUT_STAGE/vendor.img" "$OUT_STAGE/odm.img" "$dtbo_img" "$stage/images/"
 
     python3 -B "$SCRIPT_DIR/scripts/render_installer.py" \
         "$SCRIPT_DIR/templates" "$stage" "$os_name" "$deviceinfo_codename" "$size_bytes"

@@ -1,42 +1,44 @@
-__OS_NAME__ - __DEVICE__ (Fastboot)
-Bootable package built with Halium dynparts initrd and UBports rootfs.
+__OS_NAME__ for __DEVICE__ via fastboot
 
-Prerequisites:
-  - Unlocked bootloader and matching Android 11 firmware for __DEVICE__.
-  - Back up your data off the phone (Clean Flash wipes userdata and internal storage).
+Use an unlocked A-only __DEVICE__ with matching Android 11 firmware and current
+Android platform-tools. Back up your files off the phone before any installation.
+An interrupted flash can leave the phone unbootable. Stop at the first error.
 
-Clean Flash (first install / from another OS, WIPES userdata):
-  fastboot flash boot boot.img
-  fastboot flash dtbo dtbo.img
-  fastboot reboot fastboot   # enters fastbootd (userspace fastboot)
-  # Delete all existing logical partitions inside super:
-  # Linux / macOS (bash/zsh) / Git Bash:
-  for p in $(fastboot getvar all 2>&1 | sed -n 's/.*is-logical:\([^:]*\):[[:space:]]*yes.*/\1/p' | sort -u); do
-    fastboot delete-logical-partition "$p"
-  done
-  # Windows (PowerShell):
-  fastboot getvar all 2>&1 | Select-String 'is-logical:([^:]+):\s*yes' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Select-Object -Unique | ForEach-Object { fastboot delete-logical-partition $_ }
-  fastboot create-logical-partition system __SIZE_BYTES__
-  fastboot create-logical-partition vendor 0
-  fastboot create-logical-partition odm 0
-  fastboot create-logical-partition system_ext 16777216
-  fastboot create-logical-partition product 16777216
-  fastboot flash system system.img
-  fastboot flash vendor vendor.img
-  fastboot flash odm odm.img
-  fastboot flash system_ext dummy-ext4.img
-  fastboot flash product dummy-ext4.img
-  # Wipe userdata (choose one):
-  fastboot -w                     # default wipe (f2fs, matches fstab.default)
-  # fastboot format:ext4 userdata # alternative: format as ext4
-  fastboot reboot
+1. Extract the fastboot ZIP and open a terminal in that directory. Check all six
+   images against SHA256SUMS. On Linux run sha256sum -c SHA256SUMS.
+   On macOS run shasum -a 256 -c SHA256SUMS.
 
-Dirty Flash (updating existing __OS_NAME__ install, keeps userdata):
-  fastboot flash boot boot.img
-  fastboot flash dtbo dtbo.img
-  fastboot reboot fastboot   # enters fastbootd
-  fastboot resize-logical-partition system __SIZE_BYTES__
-  fastboot flash system system.img
-  fastboot flash vendor vendor.img
-  fastboot flash odm odm.img
-  fastboot reboot
+2. In bootloader mode verify the product matches __DEVICE__ and boot has no slot.
+   If the product is generic or uncertain, use the recovery package instead.
+
+   fastboot getvar product
+   fastboot getvar has-slot:boot
+   fastboot reboot fastboot
+   fastboot getvar is-userspace
+
+3. Continue only when is-userspace reports yes. These commands replace five
+   logical partitions in super for both first installs and updates. Leave other
+   logical partitions alone. If a target is missing, use create-logical-partition
+   in place of resize-logical-partition for that target with the same byte count.
+   If space is insufficient, stop and use the matching stock firmware layout.
+
+   fastboot resize-logical-partition product __SIZE_DUMMY_EXT4__
+   fastboot resize-logical-partition system_ext __SIZE_DUMMY_EXT4__
+   fastboot resize-logical-partition odm __SIZE_ODM__
+   fastboot resize-logical-partition vendor __SIZE_VENDOR__
+   fastboot resize-logical-partition system __SIZE_SYSTEM__
+   fastboot flash product dummy-ext4.img
+   fastboot flash system_ext dummy-ext4.img
+   fastboot flash odm odm.img
+   fastboot flash vendor vendor.img
+   fastboot flash system system.img
+   fastboot reboot bootloader
+   fastboot flash dtbo dtbo.img
+   fastboot flash boot boot.img
+
+4. For an Ubuntu Touch update, skip all formatting and run fastboot reboot.
+   On a first install from another OS, format userdata only after backing up
+   all files. The first command below ERASES userdata and internal storage.
+
+   fastboot -w
+   fastboot reboot
