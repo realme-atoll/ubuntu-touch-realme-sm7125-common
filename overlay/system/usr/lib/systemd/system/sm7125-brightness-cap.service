@@ -1,5 +1,5 @@
 [Unit]
-Description=SM7125 AMOLED Manual Brightness Cap (2047 manual / 4095 auto HBM)
+Description=SM7125 AMOLED manual cap and automatic lux range
 After=dbus.service repowerd.service
 Wants=dbus.service
 ConditionPathExists=/sys/kernel/oppo_display/max_brightness
