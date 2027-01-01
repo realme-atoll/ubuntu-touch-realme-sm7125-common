@@ -10,7 +10,7 @@ ConditionPathExists=|/usr/share/repowerd/device-configs/config-rmx3081.xml
 Type=simple
 ExecStart=/usr/bin/python3 /usr/local/sbin/sm7125-brightness-cap.py
 Restart=always
-RestartSec=2
+RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
