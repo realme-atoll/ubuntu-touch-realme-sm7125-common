@@ -26,7 +26,11 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-ui_print "Installing __OS_NAME__ for __DEVICE__"
+ui_print "========================================"
+ui_print "       RECOVERY INSTALLER"
+ui_print "OS      : __OS_NAME__"
+ui_print "Device  : __DEVICE__"
+ui_print "========================================"
 for tool in unzip dd lptools simg2img od tr df awk cat blockdev getprop mktemp mv readlink rm sha256sum sync umount wc; do
     command -v "$tool" >/dev/null 2>&1 || abort "Missing recovery tool: $tool"
 done
@@ -67,10 +71,11 @@ unzip -p "$ZIPFILE" SHA256SUMS > "$WORK/SHA256SUMS" || abort "Missing image chec
 
 # Check the entire archive before any changes to super. Decode sparse files
 # here so even a malformed final chunk fails before the first partition write.
+ui_print "- Verifying package images..."
 stage_image() {
     image="$WORK/$1.img"
     entry="images/$1.img"
-    ui_print "- Checking $entry"
+    ui_print "  - Checking $entry"
     unzip -p "$ZIPFILE" "$entry" > "$image" || abort "Cannot extract $entry"
     expected=$(awk -v path="$entry" '$2 == path {print $1}' "$WORK/SHA256SUMS")
     actual=$(sha256sum "$image") || abort "Cannot calculate checksum of $entry"
@@ -153,7 +158,7 @@ done
 
 # Release all reclaimable space before growing any partition. lptools create refuses
 # existing entries and automatically maps a newly created partition.
-ui_print "- Preparing Ubuntu Touch logical partitions"
+ui_print "- Preparing logical partitions..."
 STARTED=1
 for part in $shrink $grow; do
     logical_size "$part"
@@ -165,10 +170,11 @@ for part in $shrink $grow; do
 done
 
 flash_image() {
-    ui_print "- Flashing $1"
+    ui_print "  - Flashing $1..."
     dd if="$WORK/$2.img" of="$3" bs=4M conv=fsync || abort "Failed writing $1"
 }
 
+ui_print "- Writing images..."
 for part in $LOGICAL; do
     mapper_path "$part"
     case "$part" in
@@ -180,5 +186,5 @@ flash_image dtbo dtbo "$BLOCK/dtbo"
 flash_image boot boot "$BLOCK/boot"
 sync || abort "Could not sync partition writes"
 STARTED=0
-ui_print "Installation complete. Reboot to System."
+ui_print "- Ubuntu Touch installation complete."
 exit 0
