@@ -41,7 +41,7 @@ case "$(cat /proc/oppoVersion/prjName 2>/dev/null || cat /proc/oplusVersion/prjN
 esac
 [ "$DEVICE" = "__DEVICE__" ] || abort "Expected __DEVICE__, found ${DEVICE:-unknown device}"
 for prop in ro.boot.slot_suffix ro.boot.slot; do
-    slot=$(getprop "$prop") || abort "Cannot determine slot layout"
+    slot=$(getprop "$prop" 2>/dev/null || true)
     [ -z "$slot" ] || abort "This package requires an A-only device"
 done
 for slot in a b; do
