@@ -1,0 +1,157 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0dd30eb..41238ae 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -17,5 +17,5 @@
+ project(repowerd)
+
+-set(REPOWERD_VERSION "2026.06")
++set(REPOWERD_VERSION "2026.06-sm7125")
+
+ cmake_minimum_required(VERSION 3.10)
+diff --git a/src/adapters/backlight_brightness_control.cpp b/src/adapters/backlight_brightness_control.cpp
+index f80a619..e2a3921 100644
+--- a/src/adapters/backlight_brightness_control.cpp
++++ b/src/adapters/backlight_brightness_control.cpp
+@@ -29,4 +29,5 @@
+ #include "high_brightness_mode.h"
+
++#include <algorithm>
+ #include <cmath>
+ #include <chrono>
+@@ -43,4 +44,8 @@ char const* const log_tag = "BacklightBrightnessControl";
+ auto const null_handler = [](double){};
+
++// This build is installed only on the 12-bit SM7125 AMOLED panels.
++// Keep fades in panel units, including the first ALS update after manual max.
++constexpr double manual_max = 2047.0 / 4095.0;
++
+ double normal_brightness_percent(repowerd::DeviceConfig const& device_config)
+ {
+@@ -78,5 +83,5 @@ repowerd::BacklightBrightnessControl::BacklightBrightnessControl(
+       brightness_handler{null_handler},
+       dim_brightness{dim_brightness_percent(device_config)},
+-      normal_brightness{normal_brightness_percent(device_config)},
++      normal_brightness{normal_brightness_percent(device_config) * manual_max},
+       user_normal_brightness{normal_brightness},
+       average_time_passed{0},
+@@ -128,8 +133,7 @@ void repowerd::BacklightBrightnessControl::disable_autobrightness()
+                 autobrightness_algorithm->stop();
+                 light_sensor->disable_light_events();
+-                normal_brightness = user_normal_brightness;
+                 ab_active = false;
+                 if (active_brightness_type == ActiveBrightnessType::normal)
+-                    transition_to_brightness_value(normal_brightness, TransitionSpeed::slow);
++                    transition_to_brightness_value(user_normal_brightness, TransitionSpeed::slow);
+             }
+         }).get();
+@@ -162,7 +166,8 @@ void repowerd::BacklightBrightnessControl::set_dim_brightness()
++            auto const dim = ab_active ? dim_brightness : dim_brightness * manual_max;
+             bool should_transition = true;
+
+             auto const backlight_brightness = get_brightness_value();
+             if (backlight_brightness > 0.0 &&
+-                backlight_brightness < dim_brightness)
++                backlight_brightness < dim)
+             {
+                 should_transition = false;
+@@ -170,5 +175,5 @@ void repowerd::BacklightBrightnessControl::set_dim_brightness()
+
+             if (should_transition)
+-                transition_to_brightness_value(dim_brightness, TransitionSpeed::normal);
++                transition_to_brightness_value(dim, TransitionSpeed::normal);
+
+             active_brightness_type = ActiveBrightnessType::dim;
+@@ -183,6 +188,9 @@ void repowerd::BacklightBrightnessControl::set_normal_brightness()
+             if (ab_active && active_brightness_type == ActiveBrightnessType::off)
+             {
++                // Reuse the previous ALS target until a fresh sample arrives.
++                // An old sunlight reading must not start a new boost on wake.
+                 if (normal_before_display_on_autobrightness)
+-                    transition_to_brightness_value(normal_brightness, TransitionSpeed::normal);
++                    transition_to_brightness_value(
++                        std::min(normal_brightness, manual_max), TransitionSpeed::normal);
+                 autobrightness_algorithm->start();
+                 light_sensor->enable_light_events();
+@@ -190,5 +198,6 @@ void repowerd::BacklightBrightnessControl::set_normal_brightness()
+             else
+             {
+-                transition_to_brightness_value(normal_brightness, TransitionSpeed::normal);
++                transition_to_brightness_value(
++                    ab_active ? normal_brightness : user_normal_brightness, TransitionSpeed::normal);
+             }
+
+@@ -204,9 +213,6 @@ void repowerd::BacklightBrightnessControl::set_normal_brightness_value(double v)
+-            user_normal_brightness = v;
+-
+-            if (!ab_active)
+-                normal_brightness = user_normal_brightness;
++            user_normal_brightness = std::clamp(v, 0.0, 1.0) * manual_max;
+
+             if (active_brightness_type == ActiveBrightnessType::normal && !ab_active)
+-                transition_to_brightness_value(normal_brightness, TransitionSpeed::normal);
++                transition_to_brightness_value(user_normal_brightness, TransitionSpeed::normal);
+         }).get();
+ }
+@@ -278,5 +284,6 @@ void repowerd::BacklightBrightnessControl::transition_to_brightness_value(
+         log->logDebug(log_tag, "Transitioning brightness %.2f => %.2f done",
+                  starting_brightness, current_brightness);
+-        brightness_handler(target_brightness);
++        // Lomiri still expects the full user slider range in manual mode.
++        brightness_handler(ab_active ? target_brightness : target_brightness / manual_max);
+     }
+ }
+diff --git a/src/adapters/sysfs_hbm.cpp b/src/adapters/sysfs_hbm.cpp
+index 4fa9bbc..db6f298 100644
+--- a/src/adapters/sysfs_hbm.cpp
++++ b/src/adapters/sysfs_hbm.cpp
+@@ -68,6 +68,8 @@ repowerd::SysfsHBM::SysfsHBM(
+ void repowerd::SysfsHBM::set_enabled(bool enabled)
+ {
+-    if (get_enabled() == enabled)
++    if (get_enabled() == enabled) {
++        hbm_handler(enabled);
+         return;
++    }
+
+     try {
+diff --git a/src/core/daemon.cpp b/src/core/daemon.cpp
+index 48847e2..1bc421a 100644
+--- a/src/core/daemon.cpp
++++ b/src/core/daemon.cpp
+@@ -258,21 +258,27 @@ repowerd::Daemon::register_event_handlers()
+             }));
+
++    // System services restore auto mode as soon as the bus name appears.
++    // Resolve a broadcast after the queued session activation has run.
++    auto const set_auto = [this] (pid_t pid, SessionAction const& action)
++    {
++        if (pid == 0)
++            enqueue_action_to_all_sessions(action);
++        else
++            enqueue_action_to_sessions(sessions_for_pid(pid), action);
++    };
++
+     registrations.push_back(
+         client_requests->register_disable_autobrightness_handler(
+-            [this] (pid_t pid)
++            [set_auto] (pid_t pid)
+             {
+-                enqueue_action_to_sessions(
+-                    sessions_for_pid(pid),
+-                    [this] (Session* s) { s->state_machine->handle_disable_autobrightness(); });
++                set_auto(pid, [] (Session* s) { s->state_machine->handle_disable_autobrightness(); });
+             }));
+
+     registrations.push_back(
+         client_requests->register_enable_autobrightness_handler(
+-            [this] (pid_t pid)
++            [set_auto] (pid_t pid)
+             {
+-                enqueue_action_to_sessions(
+-                    sessions_for_pid(pid),
+-                    [this] (Session* s) { s->state_machine->handle_enable_autobrightness(); });
++                set_auto(pid, [] (Session* s) { s->state_machine->handle_enable_autobrightness(); });
+             }));
+
+     registrations.push_back(

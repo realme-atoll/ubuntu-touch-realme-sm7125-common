@@ -1,13 +1,13 @@
 [Unit]
-Description=SM7125 AMOLED manual cap and automatic lux range
+Description=Restore SM7125 AMOLED brightness mode after a power service restart
 After=dbus.service repowerd.service
 Wants=dbus.service
-ConditionPathExists=/sys/kernel/oppo_display/max_brightness
 ConditionPathExists=|/usr/share/repowerd/device-configs/config-rmx2170.xml
 ConditionPathExists=|/usr/share/repowerd/device-configs/config-rmx3081.xml
 
 [Service]
 Type=simple
+User=phablet
 ExecStart=/usr/bin/python3 /usr/local/sbin/sm7125-brightness-cap.py
 Restart=always
 RestartSec=3

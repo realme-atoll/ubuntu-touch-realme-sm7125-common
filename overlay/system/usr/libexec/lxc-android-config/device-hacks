@@ -7,4 +7,7 @@ ip -6 rule show 2>/dev/null | grep -q "lookup main" || ip -6 rule add from all l
 mkdir -p -m 0755 /run/sm7125-cutout 2>/dev/null || true
 systemctl --no-block start sm7125-subsys.service 2>/dev/null || true
 systemctl --no-block start sm7125-cutout-watch.service 2>/dev/null || true
+# The Halium overlay appears after systemd queues the initial boot jobs.
+# The unit's conditions restrict this to the two AMOLED profiles.
+systemctl --no-block start sm7125-brightness-cap.service
 exit 0

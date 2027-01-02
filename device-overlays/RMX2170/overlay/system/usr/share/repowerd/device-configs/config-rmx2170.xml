@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Inherit the shared settings from config-default.xml. repowerd
-         interpolates between knots, so hold 127 through 10000 lux. -->
+    <!-- Use the Android low-light values, then approach the AMOLED ceiling.
+         Keep the plateau through 10000 lux to avoid early HBM. -->
     <integer-array name="config_autoBrightnessLevels">
         <item>45</item>
         <item>1025</item>
@@ -14,11 +14,11 @@
         <item>40000</item>
     </integer-array>
     <integer-array name="config_autoBrightnessLcdBacklightValues">
-        <item>5</item>
-        <item>11</item>
-        <item>24</item>
-        <item>39</item>
-        <item>64</item>
+        <item>8</item>
+        <item>22</item>
+        <item>48</item>
+        <item>78</item>
+        <item>112</item>
         <item>127</item>
         <item>127</item>
         <item>191</item>

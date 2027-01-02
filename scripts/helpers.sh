@@ -158,75 +158,181 @@ cleanup_rootfs_mounts() {
     fi
 }
 
-build_qml_plugin() {
-    local mnt="$1" qml_src="$2" qml_dst="$3"
-    local ubuntu_ver="${UT_RELEASE%%-*}"
-    [[ -n "$ubuntu_ver" ]] || ubuntu_ver="24.04"
-    local stamp cache_dir out_so
-    stamp="$(sha256sum "$qml_src/sm7125udfps.pro" "$qml_src/sm7125udfps_plugin.cpp" | sha256sum | awk '{print $1}')"
-    cache_dir="$CACHE_DIR/qml-plugin-${ubuntu_ver}-${stamp:0:12}"
-    out_so="$cache_dir/libsm7125udfps.so"
+# Only run in disposable ARM64 Ubuntu, never in the target filesystem.
+compile_udfps() {
+    set -euo pipefail
+    local src="$1" out="$2" work jobs lib deb
+    work="$(mktemp -d)"
+    cd "$work"
+    chmod 0755 .
+    export DEBIAN_FRONTEND=noninteractive
+    jobs="${UT_BUILD_JOBS:-4}"
+    mkdir -p lists/partial
+    cat > ubuntu.sources <<'EOF'
+Types: deb
+URIs: http://ports.ubuntu.com/ubuntu-ports/
+Suites: noble noble-updates noble-security
+Components: main universe
+Architectures: arm64
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+EOF
+    build_apt() {
+        apt-get -o Dir::Etc::sourcelist="$work/ubuntu.sources" \
+            -o Dir::Etc::sourceparts=- -o Dir::State::lists="$work/lists" \
+            -o Acquire::Retries=3 -o Acquire::Languages=none "$@"
+    }
+    build_apt update -qq --error-on=any
+    build_apt install -y -qq --no-install-recommends ca-certificates git g++ make \
+        binutils cmake cmake-extras ninja-build pkgconf systemd-dev libgmock-dev \
+        libqt5quick5-gles libqt5quickparticles5-gles qtbase5-gles-dev qtdeclarative5-dev \
+        qt5-qmake libapparmor-dev libdbus-1-dev libproperties-cpp-dev libelf-dev \
+        libboost-filesystem-dev libboost-program-options-dev libboost-system-dev \
+        libboost-iostreams1.83.0 libglib2.0-dev libsqlite3-dev libyaml-cpp0.8 nlohmann-json3-dev >/dev/null
 
-    if [[ ! -s "$out_so" ]]; then
-        if [[ "${UT_OFFLINE:-0}" == "1" ]]; then
-            echo "ERROR: Missing cached Sm7125.Udfps plugin at $out_so (UT_OFFLINE=1)." >&2
+    # Only take headers and pkg-config metadata from Ubuntu. Link to the
+    # versions in this rootfs without downgrading its UBports packages.
+    install -d -o _apt headers
+    (cd headers && build_apt download -qq libdbus-cpp-dev libprocess-cpp-dev libdeviceinfo-dev)
+    for deb in headers/*.deb; do dpkg-deb -x "$deb" sdk; done
+    cp -r "$src/libs" libs
+    for lib in libs/*.so.*; do ln -s "${lib##*/}" "${lib%.*}"; done
+    export LIBRARY_PATH="$work/libs"
+    export LD_LIBRARY_PATH="$work/libs"
+    export PKG_CONFIG_PATH="$work/sdk/usr/lib/aarch64-linux-gnu/pkgconfig"
+    export CPLUS_INCLUDE_PATH="$work/sdk/usr/include"
+
+    fetch_source() {
+        local name="$1" repo="$2" revision="$3"
+        git init -q "$name"
+        git -C "$name" fetch -q --depth=1 "$repo" "$revision"
+        git -C "$name" checkout -q --detach "$revision"
+    }
+    local core=https://gitlab.com/ubports/development/core
+    fetch_source repowerd "$core/repowerd.git" df420125a246d7522f05c67639d9d0ffedf0896d
+    fetch_source biometryd "$core/biometryd.git" 1445ea904b192fbdd9f2aa20c8ee1eeb61f2ad1d
+    git -C repowerd apply "$src/repowerd-sm7125.patch"
+    git -C biometryd apply "$src/biometryd-sm7125.patch"
+
+    # The Ubuntu archive lacks these three sets of Halium headers.
+    fetch_source gbinder https://github.com/mer-hybris/libgbinder.git e906afcffbfa51b7fbefe042a13b933d9e8dfdd9
+    fetch_source glibutil https://github.com/sailfishos/libglibutil.git cccc4aa8f1745096f6feb66da7883b35055d9423
+    fetch_source hybris https://github.com/libhybris/libhybris.git 7079712a42ea2754adf747e70c6cc75764c8596e
+    cat > "$PKG_CONFIG_PATH/libgbinder.pc" <<EOF
+Name: libgbinder
+Description: GBinder headers for the Ubuntu Touch rootfs
+Version: 1.1.52
+Libs: -lgbinder
+Cflags: -I$work/gbinder/include -I$work/glibutil/include
+EOF
+    cat > "$PKG_CONFIG_PATH/libandroid-properties.pc" <<EOF
+Name: libandroid-properties
+Description: libhybris Android property headers
+Version: 0.1.0
+Libs: -landroid-properties
+Cflags: -I$work/hybris/hybris/include
+EOF
+
+    local -a options=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+        -DCMAKE_SKIP_RPATH=ON -DHybris="$work/libs/libhybris-common.so")
+    cmake -S repowerd -B power-build "${options[@]}" -DREPOWERD_BUILD_TESTS=OFF \
+        -DREPOWERD_ENABLE_HYBRIS=ON -DREPOWERD_ENABLE_BINDER=ON
+    cmake --build power-build --target repowerd --parallel "$jobs"
+    cmake -S biometryd -B bio-build "${options[@]}" -DWITH_HYBRIS=ON -DENABLE_WERROR=OFF
+    cmake --build bio-build --target biometry --parallel "$jobs"
+    qmake "$src/sm7125udfps.pro"
+    make -j"$jobs"
+
+    mkdir -p "$out"
+    for lib in power-build/bin/repowerd bio-build/src/biometry/libbiometry.so.2.0.0 libsm7125udfps.so; do
+        readelf -h "$lib" | grep -q 'Machine:.*AArch64'
+        ldd -r "./$lib" > dependencies.txt 2>&1
+        if grep -E 'not found|undefined symbol' dependencies.txt; then
+            echo "ERROR: unresolved dependencies in $lib" >&2
             exit 1
         fi
-        echo ">>> Building Sm7125.Udfps QML plugin from source (Ubuntu ${ubuntu_ver} arm64)..."
-        mkdir -p "$cache_dir"
-        if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-            docker run --rm --platform linux/arm64 \
-                -v "$qml_src:/src:ro" \
-                -v "$cache_dir:/out" \
-                "ubuntu:${ubuntu_ver}" sh /src/build.sh /out
-        else
-            local host_arch qemu_bin=""
-            host_arch="$(uname -m)"
-            if [[ "$host_arch" != "aarch64" && "$host_arch" != "arm64" ]]; then
-                qemu_bin="$(command -v qemu-aarch64-static || true)"
-                if [[ -z "$qemu_bin" ]]; then
-                    echo "ERROR: Building Sm7125.Udfps requires either Docker or qemu-aarch64-static on ${host_arch}." >&2
-                    exit 1
-                fi
-            fi
-            # Compile inside a disposable overlayfs on top of $mnt so apt-get never modifies
-            # or strips packages (e.g. libqt5gui5-gles / libqt5quick5-gles) from ubuntu-raw.img.
-            _OV_ROOT="$(mktemp -d "${OUT_STAGE}/.qml-ov.XXXXXX")"
-            local ov_upper="$_OV_ROOT/upper" ov_work="$_OV_ROOT/work"
-            _OV_MERGED="$_OV_ROOT/merged"
-            mkdir -p "$ov_upper" "$ov_work" "$_OV_MERGED"
-            if ! sudo mount -t overlay overlay -o "lowerdir=$mnt,upperdir=$ov_upper,workdir=$ov_work" "$_OV_MERGED"; then
-                echo "ERROR: Failed to mount scratch overlayfs for Sm7125.Udfps build; install Docker or enable overlayfs." >&2
-                exit 1
-            fi
-            sudo mkdir -p "$_OV_MERGED/proc" "$_OV_MERGED/sys" "$_OV_MERGED/dev" "$_OV_MERGED/dev/pts"
-            sudo mount --bind /proc "$_OV_MERGED/proc"
-            sudo mount --bind /sys "$_OV_MERGED/sys"
-            sudo mount --bind /dev "$_OV_MERGED/dev"
-            sudo mount --bind /dev/pts "$_OV_MERGED/dev/pts"
-            if [[ -n "$qemu_bin" ]]; then
-                sudo cp -f "$qemu_bin" "$_OV_MERGED/usr/bin/qemu-aarch64-static"
-            fi
-            sudo rm -f "$_OV_MERGED/etc/resolv.conf"
-            sudo cp -f /etc/resolv.conf "$_OV_MERGED/etc/resolv.conf"
-            local scratch=/tmp/sm7125udfps-build
-            sudo mkdir -p "$_OV_MERGED$scratch"
-            sudo cp "$qml_src"/{build.sh,sm7125udfps.pro,sm7125udfps_plugin.cpp} "$_OV_MERGED$scratch/"
-            sudo chroot "$_OV_MERGED" env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
-                sh "$scratch/build.sh" "$scratch"
-            sudo install -o "$(id -u)" -g "$(id -g)" -m 0755 \
-                "$_OV_MERGED$scratch/libsm7125udfps.so" "$out_so.part"
-            mv -f "$out_so.part" "$out_so"
-            _cleanup_ov_mounts || {
-                echo "ERROR: Failed to cleanly unmount scratch overlayfs $_OV_MERGED" >&2
-                exit 1
-            }
+        install -s -m 0755 "$lib" "$out/"
+    done
+}
+
+build_udfps_in_overlay() {
+    local mnt="$1" work="$2" scratch=/tmp/sm7125-udfps
+    local host_arch qemu_bin=""
+    host_arch="$(uname -m)"
+    if [[ "$host_arch" != "aarch64" && "$host_arch" != "arm64" ]]; then
+        qemu_bin="$(command -v qemu-aarch64-static || true)"
+        if [[ -z "$qemu_bin" ]]; then
+            echo "ERROR: Building the UDFPS components requires either Docker or qemu-aarch64-static on ${host_arch}." >&2
+            exit 1
         fi
     fi
-
-    echo ">>> Installing Sm7125.Udfps QML plugin -> ${qml_dst#"$mnt"}"
-    require_file "$out_so" "Failed to build Sm7125.Udfps."
-    sudo mkdir -p "$qml_dst"
-    sudo install -m 0755 "$out_so" "$qml_dst/libsm7125udfps.so"
-    sudo install -m 0644 "$qml_src/qmldir" "$qml_dst/qmldir"
+    # Compile inside a disposable overlayfs on top of $mnt so apt-get never modifies
+    # or strips packages (e.g. libqt5gui5-gles / libqt5quick5-gles) from ubuntu-raw.img.
+    _OV_ROOT="$(mktemp -d "${OUT_STAGE}/.udfps-ov.XXXXXX")"
+    local ov_upper="$_OV_ROOT/upper" ov_work="$_OV_ROOT/work"
+    _OV_MERGED="$_OV_ROOT/merged"
+    mkdir -p "$ov_upper" "$ov_work" "$_OV_MERGED"
+    if ! sudo mount -t overlay overlay -o "lowerdir=$mnt,upperdir=$ov_upper,workdir=$ov_work" "$_OV_MERGED"; then
+        echo "ERROR: Failed to mount scratch overlayfs for the UDFPS components build; install Docker or enable overlayfs." >&2
+        exit 1
+    fi
+    sudo mkdir -p "$_OV_MERGED/proc" "$_OV_MERGED/sys" "$_OV_MERGED/dev" "$_OV_MERGED/dev/pts"
+    sudo mount --bind /proc "$_OV_MERGED/proc"
+    sudo mount --bind /sys "$_OV_MERGED/sys"
+    sudo mount --bind /dev "$_OV_MERGED/dev"
+    sudo mount --bind /dev/pts "$_OV_MERGED/dev/pts"
+    if [[ -n "$qemu_bin" ]]; then
+        sudo cp -f "$qemu_bin" "$_OV_MERGED/usr/bin/qemu-aarch64-static"
+    fi
+    sudo rm -f "$_OV_MERGED/etc/resolv.conf"
+    sudo cp -f /etc/resolv.conf "$_OV_MERGED/etc/resolv.conf"
+    sudo mkdir -p "$_OV_MERGED$scratch"
+    sudo cp -r "$work/src" "$_OV_MERGED$scratch/"
+    sudo chroot "$_OV_MERGED" env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root \
+        bash -c 'source "$1/src/helpers.sh"; compile_udfps "$1/src" "$1/out"' _ "$scratch"
+    sudo install -o "$(id -u)" -g "$(id -g)" -m 0755 "$_OV_MERGED$scratch/out/"* "$work/out/"
 }
+
+# Stage only source inputs and the selected rootfs ABI. No build tools or
+# development packages are installed in the image shipped to the phone.
+build_udfps() (
+    local mnt="$1" dest="$2" qml_src="$SCRIPT_DIR/device-overlays/udfps/qml-plugin"
+    local libdir=usr/lib/aarch64-linux-gnu qml_dst work lib stamp cache_dir
+    local -a products=(libsm7125udfps.so repowerd libbiometry.so.2.0.0)
+    qml_dst="$dest/$libdir/qt5/qml/Sm7125/Udfps"
+    work="$(mktemp -d "$CACHE_DIR/.udfps.XXXXXXXX")"
+    trap '_cleanup_ov_mounts && rm -rf -- "$work"' EXIT
+    mkdir -p "$work/src/libs" "$work/out"
+    cp "$SCRIPT_DIR/scripts/helpers.sh" "$SCRIPT_DIR/patches/ubuntu-touch/"*.patch \
+        "$qml_src"/{sm7125udfps.pro,sm7125udfps_plugin.cpp,qmldir} "$work/src/"
+    for lib in libhybris-common.so.1 libandroid-properties.so.1 libgbinder.so.1 \
+               libglibutil.so.1 libdeviceinfo.so.0 libdbus-cpp.so.5 libprocess-cpp.so.3; do
+        require_file "$mnt/$libdir/$lib" "Missing Ubuntu Touch arm64 runtime dependency."
+        cp -L "$mnt/$libdir/$lib" "$work/src/libs/"
+    done
+    stamp="$(cd "$work/src" && sha256sum *.sh *.patch *.pro *.cpp qmldir libs/* | sha256sum)"
+    cache_dir="$CACHE_DIR/udfps-$UT_RELEASE-${stamp:0:20}"
+    if [[ -s "$cache_dir/SHA256SUMS" ]] && (cd "$cache_dir" && sha256sum --check --status SHA256SUMS); then
+        echo ">>> Using cached ARM64 UDFPS components"
+    else
+        if [[ "${UT_OFFLINE:-0}" == 1 ]]; then
+            echo "ERROR: Missing or invalid ARM64 UDFPS cache at $cache_dir (UT_OFFLINE=1)." >&2
+            exit 1
+        fi
+        echo ">>> Building repowerd, libbiometry and Sm7125.Udfps for Ubuntu Touch $UT_RELEASE"
+        if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+            docker run --rm --platform linux/arm64 \
+                -v "$work/src:/src:ro" -v "$work/out:/out" \
+                "ubuntu:${UT_RELEASE%%-*}" bash -c 'source /src/helpers.sh; compile_udfps /src /out'
+        else
+            build_udfps_in_overlay "$mnt" "$work"
+        fi
+        (cd "$work/out" && sha256sum "${products[@]}" > SHA256SUMS)
+        mkdir -p "$cache_dir"
+        mv -f "$work/out/"* "$cache_dir/"
+    fi
+
+    sudo install -D -m 0755 "$cache_dir/repowerd" "$dest/usr/sbin/repowerd"
+    sudo install -D -m 0755 "$cache_dir/libbiometry.so.2.0.0" "$dest/$libdir/libbiometry.so.2.0.0"
+    sudo install -D -m 0755 "$cache_dir/libsm7125udfps.so" "$qml_dst/libsm7125udfps.so"
+    sudo install -m 0644 "$qml_src/qmldir" "$qml_dst/qmldir"
+)

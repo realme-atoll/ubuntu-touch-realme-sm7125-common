@@ -77,10 +77,10 @@ Item {
 
     property var shellStage: null
     property var shellLauncher: null
+    property var shellPanel: null
     property var greeterView: null
     property bool hbmEnabled: false
     property bool hbmPressed: false
-    property bool ringCooldown: false
 
     function findChildByObjectName(item, name) {
         if (!item) return null;
@@ -100,6 +100,8 @@ Item {
             shellStage = findChildByObjectName(udfps.parent, "stage");
         if (!shellLauncher)
             shellLauncher = findChildByObjectName(udfps.parent, "launcher");
+        if (!shellPanel)
+            shellPanel = findChildByObjectName(udfps.parent, "panel");
         if (!greeterView)
             greeterView = findChildByObjectName(udfps.parent, "GreeterView");
     }
@@ -110,23 +112,24 @@ Item {
         if (allowCooldown && !hbmPressed) return;
         hbmPressed = false;
         udfpsHbm.setPressed(false);
-        if (allowCooldown && showOverlay) {
-            ringCooldown = true;
+        // Only the greeter needs to suppress a flash while it unlocks.
+        // Enrollment stays in the same HBM session across successful taps.
+        if (allowCooldown && showOverlay && udfps.parent && udfps.parent.showingGreeter) {
             ringCooldownTimer.restart();
         } else {
             ringCooldownTimer.stop();
-            ringCooldown = false;
         }
     }
 
-    // Hide immediately on recent apps, launcher drawer, passcode keypad, or while
+    // Hide immediately on recent apps, drawer, panel, passcode keypad, or while
     // GreeterView fades out after unlock (locked/enabled turn false before biometryd
     // drops hbmEnabled, which would otherwise flash the FOD ring back onto the screen).
     readonly property bool inSpreadOrDrawer: !!(shellStage && (shellStage.spreadShown || shellStage.rightEdgeDragProgress > 0)) ||
                                              !!(shellLauncher && shellLauncher.drawerShown)
     readonly property bool passwordPromptShown: !!(greeterView && greeterView.visible &&
                                                    (greeterView.passwordPromptShown || !greeterView.locked || !greeterView.enabled))
-    readonly property bool showOverlay: udfps.visible && udfps.hbmEnabled && !inSpreadOrDrawer && !passwordPromptShown
+    readonly property bool panelOpen: !!(shellPanel && shellPanel.fullyClosed === false)
+    readonly property bool showOverlay: udfps.visible && udfps.hbmEnabled && !inSpreadOrDrawer && !panelOpen && !passwordPromptShown
 
     onHbmEnabledChanged: {
         if (hbmEnabled) {
@@ -160,9 +163,10 @@ Item {
         id: ringCooldownTimer
         interval: 250
         repeat: false
-        onTriggered: udfps.ringCooldown = false
     }
 
+    // Keep the last idle frame intact while the driver arms. Swap the ring,
+    // pressed icon and corner mask together when the plugin has the dim alpha.
     Rectangle {
         z: 0
         width: udfps.sensorRadius * 2
@@ -171,7 +175,7 @@ Item {
         color: "#44000000"
         border.color: "#e6ffffff"
         border.width: Math.max(2, Math.round(udfps.sensorRadius * 0.06))
-        visible: udfps.showOverlay && !udfps.hbmPressed && !udfpsHbm.maskActive && !udfps.ringCooldown
+        visible: udfps.showOverlay && !udfpsHbm.maskActive && !ringCooldownTimer.running
         x: udfps.sensorLocationX - udfps.sensorRadius
         y: udfps.sensorLocationY - udfps.sensorRadius
     }
@@ -231,8 +235,7 @@ Item {
                 mouse.accepted = false;
                 return;
             }
-            ringCooldownTimer.stop();
-            udfps.ringCooldown = false;
+            // A rapid retry should also skip the intermediate idle frame.
             udfps.hbmPressed = true;
             udfpsHbm.setPressed(true);
         }

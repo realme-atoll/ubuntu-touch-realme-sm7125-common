@@ -172,8 +172,11 @@ build_rootfs() {
     for ov in "${overlays[@]}"; do
         [[ -d "$SCRIPT_DIR/device-overlays/$ov/overlay/system" ]] || { echo "ERROR: Missing overlay '$ov'." >&2; exit 1; }
         if [[ "$ov" == udfps ]]; then
-            for file in build.sh sm7125udfps.pro sm7125udfps_plugin.cpp qmldir; do
+            for file in sm7125udfps.pro sm7125udfps_plugin.cpp qmldir; do
                 require_file "$qml_src/$file" "Check the UDFPS plugin sources."
+            done
+            for file in repowerd biometryd; do
+                require_file "$SCRIPT_DIR/patches/ubuntu-touch/$file-sm7125.patch" "Check the Ubuntu Touch patches."
             done
         fi
     done
@@ -250,7 +253,7 @@ build_rootfs() {
         echo ">>> Applying device-overlay '$ov' -> ${overlay_dest#"$mnt"}"
         sudo cp -a --no-preserve=ownership "$SCRIPT_DIR/device-overlays/$ov/overlay/system/." "$overlay_dest/"
         if [[ "$ov" == udfps ]]; then
-            build_qml_plugin "$mnt" "$qml_src" "$overlay_dest/usr/lib/aarch64-linux-gnu/qt5/qml/Sm7125/Udfps"
+            build_udfps "$mnt" "$overlay_dest"
         fi
     done
 

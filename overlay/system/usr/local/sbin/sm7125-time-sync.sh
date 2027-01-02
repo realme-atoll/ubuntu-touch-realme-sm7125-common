@@ -21,6 +21,12 @@ sync_timezone() {
 }
 
 restore_if_epoch() {
+    NOW_S=$(date +%s) || return 0
+    # timekeeper runs before D-Bus and timesyncd. Leave a valid native
+    # restore alone and avoid calling timedatectl in this early boot path.
+    if [ "$MODE" = restore ] && [ "$NOW_S" -ge 1704067200 ]; then
+        return 0
+    fi
     [ -r /sys/class/rtc/rtc0/since_epoch ] || return 0
     RTC_S=$(cat /sys/class/rtc/rtc0/since_epoch 2>/dev/null || echo 0)
     case "$RTC_S" in
@@ -44,14 +50,19 @@ restore_if_epoch() {
     fi
     [ "$BEST_OFF_S" -gt 1000000000 ] || return 0
 
-    NOW_S=$(date +%s 2>/dev/null || echo 0)
     TARGET_S=$((RTC_S + BEST_OFF_S))
-    NTP_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || echo "")
+    if [ "$MODE" = restore ]; then
+        # Reject corrupt offsets outside 2024–2099.
+        [ "$TARGET_S" -ge 1704067200 ] && [ "$TARGET_S" -lt 4102444800 ] || return 0
+        NTP_SYNC=no
+    else
+        NTP_SYNC=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || echo "")
+    fi
 
     # Restore when stuck near epoch (<2024) OR when offline and behind the persisted
     # timekeep/ats_2 offset (e.g. after a stale fallback clock boot).
     if [ "$NTP_SYNC" != "yes" ] && [ "$TARGET_S" -gt $((NOW_S + 60)) ]; then
-        date -u -s "@$TARGET_S" >/dev/null 2>&1 || true
+        date -u -s "@$TARGET_S" >/dev/null 2>&1 || return 0
         mkdir -p /data/time 2>/dev/null || true
         printf '%s' "$BEST_OFF_S" > /data/time/timekeep.tmp 2>/dev/null && \
             chmod 0644 /data/time/timekeep.tmp 2>/dev/null && \
@@ -122,6 +133,9 @@ PY
 }
 
 case "$MODE" in
+    restore)
+        restore_if_epoch
+        ;;
     store)
         sync_timezone
         store_offsets

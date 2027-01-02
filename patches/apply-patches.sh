@@ -48,11 +48,15 @@ cd "$TREE_ROOT"
 
 shopt -s nullglob
 patches=()
-if [[ -n "$GROUP" ]]; then
+# Ubuntu userspace patches apply to separate, pinned upstream checkouts.
+if [[ "$GROUP" == ubuntu-touch ]]; then
+    echo "Ubuntu Touch patches are applied by build.sh during --rootfs-only." >&2
+    exit 1
+elif [[ -n "$GROUP" ]]; then
     [[ -d "$SCRIPT_DIR/$GROUP" ]] || { echo ">>> [PATCH] ERROR: Unknown patch group '$GROUP'" >&2; exit 1; }
     patches=("$SCRIPT_DIR/$GROUP"/*.patch)
 else
-    patches=("$SCRIPT_DIR"/*.patch "$SCRIPT_DIR"/*/*.patch)
+    patches=("$SCRIPT_DIR"/*.patch)
 fi
 
 if [[ -n "$ONLY" ]]; then
